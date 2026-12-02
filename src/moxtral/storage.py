@@ -139,9 +139,7 @@ def _candidate_destinations(
         raise OSError("filesystem name limit is too small for result names")
     fitted_filename = _fit_source_filename(source_filename, byte_limit)
     base_name = f"{prefix}{fitted_filename}"
-    return {
-        extension: directory / f"{base_name}{extension}" for extension in extensions
-    }
+    return {extension: directory / f"{base_name}{extension}" for extension in extensions}
 
 
 class ResultStore:
@@ -151,9 +149,7 @@ class ResultStore:
         clock: Callable[[], datetime] = utc_now,
         version: Callable[[], str] = get_cli_version,
     ) -> None:
-        self._base_dir = (
-            Path("~/.moxtral").expanduser() if base_dir is None else base_dir
-        )
+        self._base_dir = Path("~/.moxtral").expanduser() if base_dir is None else base_dir
         self._clock = clock
         self._version = version
 
@@ -192,17 +188,14 @@ class ResultStore:
                 ) from error
         if ".json" in extensions:
             try:
-                contents[".json"] = serialize_json(
-                    build_envelope(result, self._version())
-                ).encode("utf-8")
+                contents[".json"] = serialize_json(build_envelope(result, self._version())).encode(
+                    "utf-8"
+                )
             except (TypeError, ValueError, UnicodeError) as error:
-                raise PersistenceError(
-                    f"Could not serialize result JSON: {error}."
-                ) from error
+                raise PersistenceError(f"Could not serialize result JSON: {error}.") from error
 
         destination_dir = output_dir or (
-            self._base_dir
-            / ("ocr" if result.operation is Operation.OCR else "transcriptions")
+            self._base_dir / ("ocr" if result.operation is Operation.OCR else "transcriptions")
         )
         try:
             destination_dir.mkdir(parents=True, exist_ok=True)
@@ -216,9 +209,7 @@ class ResultStore:
         try:
             try:
                 for extension in extensions:
-                    temps[extension] = _write_temp_file(
-                        contents[extension], destination_dir
-                    )
+                    temps[extension] = _write_temp_file(contents[extension], destination_dir)
             except OSError as error:
                 raise PersistenceError(
                     f"Could not save result in '{destination_dir}': {error}."
@@ -237,8 +228,7 @@ class ResultStore:
                     )
                 except OSError as error:
                     raise PersistenceError(
-                        f"Could not prepare result path in "
-                        f"'{destination_dir}': {error}."
+                        f"Could not prepare result path in '{destination_dir}': {error}."
                     ) from error
                 try:
                     published = _link_into_place(temps, destinations)

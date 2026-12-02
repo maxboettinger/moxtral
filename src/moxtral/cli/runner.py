@@ -115,9 +115,7 @@ class _Runtime(Generic[RequestT]):
 def _validate_output_options(options: OutputOptions) -> None:
     if options.write_json_stdout and options.write_markdown_stdout:
         raise click.UsageError("--json cannot be combined with --stdout.")
-    if options.no_save and not (
-        options.write_json_stdout or options.write_markdown_stdout
-    ):
+    if options.no_save and not (options.write_json_stdout or options.write_markdown_stdout):
         raise click.UsageError("--no-save requires --json or --stdout.")
     if options.no_save and options.output_dir is not None:
         raise click.UsageError("--no-save cannot be combined with --output-dir.")
@@ -158,9 +156,7 @@ class _BatchRun(Generic[RequestT]):
 
     def _index(self) -> DedupeIndex:
         if self._index_instance is None:
-            self._index_instance = DedupeIndex(
-                self._store().base_dir / DEDUPE_INDEX_FILENAME
-            )
+            self._index_instance = DedupeIndex(self._store().base_dir / DEDUPE_INDEX_FILENAME)
         return self._index_instance
 
     def _emit_record(self, record: dict[str, JSONValue]) -> None:
@@ -183,16 +179,10 @@ class _BatchRun(Generic[RequestT]):
         )
         if self._options.write_json_stdout:
             translated = translate_exception(error)
-            status_code = (
-                translated.status_code if isinstance(translated, ApiError) else None
-            )
+            status_code = translated.status_code if isinstance(translated, ApiError) else None
             self._emit_record(
                 build_error_record(
-                    source=(
-                        None
-                        if source_value is None
-                        else redact(source_value, known_secrets)
-                    ),
+                    source=(None if source_value is None else redact(source_value, known_secrets)),
                     code=error_code(translated),
                     message=redact(str(translated), known_secrets),
                     status_code=status_code,
@@ -242,8 +232,7 @@ class _BatchRun(Generic[RequestT]):
             if not self._options.quiet:
                 self._context.consoles.write_stderr(
                     safe_terminal_text(
-                        f"Warning: duplicate check unavailable: {error}; "
-                        "processing anyway.\n",
+                        f"Warning: duplicate check unavailable: {error}; processing anyway.\n",
                         self._secrets(),
                     )
                 )
@@ -262,9 +251,7 @@ class _BatchRun(Generic[RequestT]):
         existing_markdown: str | None,
         secrets: tuple[str, ...],
     ) -> None:
-        saved_at_text = (
-            match.saved_at.astimezone(UTC).isoformat().replace("+00:00", "Z")
-        )
+        saved_at_text = match.saved_at.astimezone(UTC).isoformat().replace("+00:00", "Z")
         if not self._options.quiet:
             line = (
                 f"Skipping duplicate: {source_value} "
@@ -278,9 +265,7 @@ class _BatchRun(Generic[RequestT]):
         if self._options.write_markdown_stdout and existing_markdown is not None:
             if self._wrote_document:
                 self._context.consoles.write_stdout(_STDOUT_SEPARATOR)
-            self._context.consoles.write_stdout(
-                safe_terminal_text(existing_markdown, secrets)
-            )
+            self._context.consoles.write_stdout(safe_terminal_text(existing_markdown, secrets))
             self._wrote_document = True
         if self._options.write_json_stdout:
             self._emit_record(
@@ -289,20 +274,12 @@ class _BatchRun(Generic[RequestT]):
                     existing=build_existing_result(
                         saved_at=match.saved_at,
                         markdown=(
-                            None
-                            if match.markdown is None
-                            else redact(str(match.markdown), secrets)
+                            None if match.markdown is None else redact(str(match.markdown), secrets)
                         ),
                         json_path=(
-                            None
-                            if match.json is None
-                            else redact(str(match.json), secrets)
+                            None if match.json is None else redact(str(match.json), secrets)
                         ),
-                        model=(
-                            None
-                            if match.model is None
-                            else redact(match.model, secrets)
-                        ),
+                        model=(None if match.model is None else redact(match.model, secrets)),
                     ),
                 )
             )
@@ -322,9 +299,7 @@ class _BatchRun(Generic[RequestT]):
             match = self._find_duplicate(key=key, fingerprint=fingerprint)
 
         if match is not None:
-            saved_at_text = (
-                match.saved_at.astimezone(UTC).isoformat().replace("+00:00", "Z")
-            )
+            saved_at_text = match.saved_at.astimezone(UTC).isoformat().replace("+00:00", "Z")
             if self._options.write_json_stdout:
                 self._emit_record(
                     build_dry_run_record(
@@ -338,15 +313,9 @@ class _BatchRun(Generic[RequestT]):
                                 else redact(str(match.markdown), secrets)
                             ),
                             json_path=(
-                                None
-                                if match.json is None
-                                else redact(str(match.json), secrets)
+                                None if match.json is None else redact(str(match.json), secrets)
                             ),
-                            model=(
-                                None
-                                if match.model is None
-                                else redact(match.model, secrets)
-                            ),
+                            model=(None if match.model is None else redact(match.model, secrets)),
                         ),
                     )
                 )
@@ -392,9 +361,7 @@ class _BatchRun(Generic[RequestT]):
         existing_markdown: str | None = None
         if match is not None and self._options.write_markdown_stdout:
             existing_markdown = (
-                self._read_existing_markdown(match.markdown)
-                if match.markdown is not None
-                else None
+                self._read_existing_markdown(match.markdown) if match.markdown is not None else None
             )
             if existing_markdown is None:
                 # Recorded markdown is missing or unreadable: process normally.
@@ -412,9 +379,7 @@ class _BatchRun(Generic[RequestT]):
         safe_source_value = safe_terminal_text(source_value, secrets)
         try:
             if not self._options.quiet:
-                self._context.consoles.write_stderr(
-                    f"Processing: {safe_source_value}\n"
-                )
+                self._context.consoles.write_stderr(f"Processing: {safe_source_value}\n")
             result = runtime.service.run(request)
             safe_result = redact_result(result, secrets)
             markdown = safe_terminal_text(
@@ -450,13 +415,9 @@ class _BatchRun(Generic[RequestT]):
                 source=redact(source_value, secrets),
                 envelope=build_envelope(safe_result, get_cli_version()),
                 saved_markdown=(
-                    None
-                    if saved.markdown is None
-                    else redact(str(saved.markdown), secrets)
+                    None if saved.markdown is None else redact(str(saved.markdown), secrets)
                 ),
-                saved_json=(
-                    None if saved.json is None else redact(str(saved.json), secrets)
-                ),
+                saved_json=(None if saved.json is None else redact(str(saved.json), secrets)),
             )
             try:
                 self._emit_record(record)
@@ -479,8 +440,7 @@ class _BatchRun(Generic[RequestT]):
                 if not self._options.quiet:
                     self._context.consoles.write_stderr(
                         safe_terminal_text(
-                            "Warning: could not record result for duplicate "
-                            f"detection: {error}.\n",
+                            f"Warning: could not record result for duplicate detection: {error}.\n",
                             secrets,
                         )
                     )

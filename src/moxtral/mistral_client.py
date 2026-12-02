@@ -59,9 +59,7 @@ class _DumpableResponse(Protocol):
 def _sdk_response_mapping(response: object) -> dict[str, JSONValue]:
     model_dump = getattr(response, "model_dump", None)
     if not callable(model_dump):
-        raise TypeError(
-            "SDK response must support model_dump and produce a JSON mapping."
-        )
+        raise TypeError("SDK response must support model_dump and produce a JSON mapping.")
     dumped = cast(_DumpableResponse, response).model_dump(
         mode="json",
         exclude_unset=True,
@@ -76,9 +74,7 @@ def _json_mapping(value: Mapping[object, object]) -> dict[str, JSONValue]:
     converted: dict[str, JSONValue] = {}
     for key, item in value.items():
         if not isinstance(key, str):
-            raise TypeError(
-                "SDK response must produce a JSON mapping with string keys."
-            )
+            raise TypeError("SDK response must produce a JSON mapping with string keys.")
         converted[key] = _json_value(item)
     return converted
 
@@ -95,9 +91,7 @@ def _json_value(value: object) -> JSONValue:
     if isinstance(value, (list, tuple)):
         values = cast(list[object] | tuple[object, ...], value)
         return [_json_value(item) for item in values]
-    raise TypeError(
-        "SDK response must produce a JSON mapping containing only JSON values."
-    )
+    raise TypeError("SDK response must produce a JSON mapping containing only JSON values.")
 
 
 _RETRY_INITIAL_INTERVAL_MS = 1_000
@@ -115,9 +109,7 @@ def _retry_config(retries: int) -> RetryConfig | None:
         interval = _RETRY_INITIAL_INTERVAL_MS * _RETRY_EXPONENT**attempt
         if interval >= _RETRY_MAX_INTERVAL_MS:
             remaining = retries - attempt
-            budget_ms += remaining * (
-                _RETRY_MAX_INTERVAL_MS + _RETRY_JITTER_ALLOWANCE_MS
-            )
+            budget_ms += remaining * (_RETRY_MAX_INTERVAL_MS + _RETRY_JITTER_ALLOWANCE_MS)
             break
         budget_ms += int(interval) + _RETRY_JITTER_ALLOWANCE_MS
     return RetryConfig(
@@ -159,9 +151,7 @@ class MistralGateway:
         api_key: str,
         client_factory: _ClientFactory | None = None,
     ) -> None:
-        factory = (
-            cast(_ClientFactory, Mistral) if client_factory is None else client_factory
-        )
+        factory = cast(_ClientFactory, Mistral) if client_factory is None else client_factory
         self._new_client: Callable[[], _SdkClient] = lambda: cast(
             _SdkClient,
             factory(api_key=api_key),

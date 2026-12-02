@@ -42,9 +42,7 @@ def test_explicit_environment_mapping_is_used(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("environment_key", ["", "   "])
-def test_blank_environment_api_key_falls_back_to_file(
-    tmp_path: Path, environment_key: str
-) -> None:
+def test_blank_environment_api_key_falls_back_to_file(tmp_path: Path, environment_key: str) -> None:
     path = tmp_path / "config.toml"
     path.write_text('config_version = 1\napi_key = "file-key"\n', encoding="utf-8")
 

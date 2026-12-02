@@ -426,9 +426,7 @@ def test_sdk_exceptions_propagate_unchanged_and_client_closes(
         if operation == "ocr":
             gateway.ocr(OcrRequest(source=local_source(path), model="ocr"))
         else:
-            gateway.transcribe(
-                TranscriptionRequest(source=local_source(path), model="audio")
-            )
+            gateway.transcribe(TranscriptionRequest(source=local_source(path), model="audio"))
 
     assert raised.value is error
     assert client.exited

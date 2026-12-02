@@ -182,9 +182,7 @@ def test_local_pdf_defaults_save_both_readable_markdown_and_json(
     envelope = cast(dict[str, object], json.loads(json_path.read_text("utf-8")))
     assert envelope["schema_version"] == 1
     assert cast(dict[str, object], envelope["source"])["kind"] == "file"
-    assert cast(dict[str, object], envelope["request"])["model"] == (
-        "mistral-ocr-latest"
-    )
+    assert cast(dict[str, object], envelope["request"])["model"] == ("mistral-ocr-latest")
     assert str(markdown_path) in result.stderr
     assert str(json_path) in result.stderr
     assert f"Processing: {source}" in result.stderr
@@ -636,9 +634,7 @@ def test_api_key_is_redacted_from_entire_translated_error_line(
 ) -> None:
     secret = "config-secret"
     source = make_pdf(tmp_path)
-    harness.gateway.failures[str(source)] = ConfigError(
-        f"upstream accidentally included {secret}"
-    )
+    harness.gateway.failures[str(source)] = ConfigError(f"upstream accidentally included {secret}")
 
     result = harness.invoke(str(source))
 
@@ -696,9 +692,7 @@ def test_terminal_sanitized_markdown_is_identical_in_stdout_and_storage(
         "pages": [
             {
                 "index": 0,
-                "markdown": (
-                    "before\x1b[31mred\x1b[0m\x1b]0;stolen-title\x07after\rreturn\x00"
-                ),
+                "markdown": ("before\x1b[31mred\x1b[0m\x1b]0;stolen-title\x07after\rreturn\x00"),
             }
         ]
     }
@@ -1068,15 +1062,11 @@ def test_dry_run_json_emits_request_records(
     assert harness.api_keys == []
 
 
-def test_retries_defaults_to_three_and_is_tunable(
-    harness: Harness, tmp_path: Path
-) -> None:
+def test_retries_defaults_to_three_and_is_tunable(harness: Harness, tmp_path: Path) -> None:
     source = make_pdf(tmp_path)
 
     default_run = harness.invoke("--dry-run", "--json", "--quiet", str(source))
-    tuned_run = harness.invoke(
-        "--dry-run", "--json", "--quiet", "--retries", "0", str(source)
-    )
+    tuned_run = harness.invoke("--dry-run", "--json", "--quiet", "--retries", "0", str(source))
     rejected = harness.invoke("--retries", "-1", str(source))
 
     default_record = json.loads(default_run.stdout.splitlines()[0])
@@ -1121,9 +1111,7 @@ def test_json_output_survives_control_character_injection(
     assert page["markdown"] == hostile
 
 
-def test_second_identical_invocation_skips_duplicate(
-    harness: Harness, tmp_path: Path
-) -> None:
+def test_second_identical_invocation_skips_duplicate(harness: Harness, tmp_path: Path) -> None:
     source = make_pdf(tmp_path)
 
     first = harness.invoke(str(source))
@@ -1149,10 +1137,7 @@ def test_force_reprocesses_and_records_a_second_index_entry(
     assert result.exit_code == 0
     assert len(harness.gateway.requests) == 2
     index_lines = (
-        (harness.output_root / "index.ndjson")
-        .read_text(encoding="utf-8")
-        .strip()
-        .splitlines()
+        (harness.output_root / "index.ndjson").read_text(encoding="utf-8").strip().splitlines()
     )
     assert len(index_lines) == 2
 

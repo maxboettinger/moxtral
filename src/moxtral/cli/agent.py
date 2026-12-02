@@ -25,9 +25,5 @@ def agent(context: AppContext, show_schema: bool) -> None:
     if show_schema:
         context.consoles.write_stdout(serialize_json(record_schema()))
         return
-    guide = (
-        resources.files("moxtral")
-        .joinpath("data/agent_guide.md")
-        .read_text(encoding="utf-8")
-    )
+    guide = resources.files("moxtral").joinpath("data/agent_guide.md").read_text(encoding="utf-8")
     context.consoles.write_stdout(guide)

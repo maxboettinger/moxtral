@@ -265,9 +265,7 @@ def build_skipped_record(
     }
 
 
-def build_summary_record(
-    *, succeeded: int, failed: int, skipped: int
-) -> dict[str, JSONValue]:
+def build_summary_record(*, succeeded: int, failed: int, skipped: int) -> dict[str, JSONValue]:
     """Build the final stdout record of a completed run."""
     return {
         "schema_version": RECORD_SCHEMA_VERSION,
@@ -280,10 +278,7 @@ def build_summary_record(
 
 def serialize_ndjson(value: object) -> str:
     """Serialize one ASCII-only NDJSON record line."""
-    return (
-        json.dumps(value, ensure_ascii=True, allow_nan=False, separators=(",", ":"))
-        + "\n"
-    )
+    return json.dumps(value, ensure_ascii=True, allow_nan=False, separators=(",", ":")) + "\n"
 
 
 def serialize_json(value: object) -> str:

@@ -383,9 +383,7 @@ def test_v3_diarize_adds_segment_once(source: InputSource) -> None:
 
 
 def test_v2_diarize_does_not_add_segment(source: InputSource) -> None:
-    request = build_transcription_request(
-        source=source, model="voxtral-mini-latest", diarize=True
-    )
+    request = build_transcription_request(source=source, model="voxtral-mini-latest", diarize=True)
     assert request.timestamps == ()
 
 

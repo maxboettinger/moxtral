@@ -183,15 +183,11 @@ def _normalize_pages(pages: str | None) -> str | None:
 
     tokens = tuple(token.strip() for token in pages.strip().split(","))
     if not tokens or any(not token for token in tokens):
-        raise InputError(
-            "--pages must be a comma-separated list of page numbers or ranges."
-        )
+        raise InputError("--pages must be a comma-separated list of page numbers or ranges.")
 
     for token in tokens:
         if _PAGE_TOKEN.fullmatch(token) is None:
-            raise InputError(
-                "--pages must contain nonnegative page numbers or ascending ranges."
-            )
+            raise InputError("--pages must contain nonnegative page numbers or ascending ranges.")
         number_texts = token.split("-", maxsplit=1)
         try:
             numbers = tuple(int(number) for number in number_texts)
@@ -304,14 +300,10 @@ def build_transcription_request(
 
     family = model_family(model)
     if family == "v2" and language is not None and unique_timestamps:
-        raise InputError(
-            "--language cannot be combined with --timestamps on Voxtral 2 models."
-        )
+        raise InputError("--language cannot be combined with --timestamps on Voxtral 2 models.")
     if family == "v3":
         if "word" in unique_timestamps:
-            raise InputError(
-                "--timestamps word is not supported by Voxtral 3 models; use segment."
-            )
+            raise InputError("--timestamps word is not supported by Voxtral 3 models; use segment.")
         if diarize and "segment" not in unique_timestamps:
             unique_timestamps.append("segment")
 

@@ -84,9 +84,7 @@ def _api_error(status_code: int) -> ApiError:
     if status_code == 401:
         message = "Authentication failed. Check your Mistral API key and configuration."
     elif status_code == 403:
-        message = (
-            "Permission denied. Check your Mistral API key and account permissions."
-        )
+        message = "Permission denied. Check your Mistral API key and account permissions."
     elif status_code == 429:
         message = "Mistral rate limit reached. Wait and retry the request."
     elif status_code == 422:
@@ -94,9 +92,7 @@ def _api_error(status_code: int) -> ApiError:
     elif 400 <= status_code <= 499:
         message = f"Mistral rejected the request (HTTP {status_code})."
     elif 500 <= status_code <= 599:
-        message = (
-            f"Mistral server error (HTTP {status_code}). Wait and retry the request."
-        )
+        message = f"Mistral server error (HTTP {status_code}). Wait and retry the request."
     else:
         message = "The Mistral API request failed. Try again."
     return ApiError(message, status_code=status_code)
@@ -109,9 +105,7 @@ def translate_exception(error: Exception) -> MoxtralError:
     if _is_timeout(error):
         return ApiError("The Mistral request timed out. Try again.")
     if _is_network_error(error):
-        return ApiError(
-            "Could not connect to Mistral. Check your network and try again."
-        )
+        return ApiError("Could not connect to Mistral. Check your network and try again.")
 
     status_code = _status_code(error)
     if status_code is not None:
@@ -155,9 +149,7 @@ def format_debug_exception(
     if context is not None:
         sections.append(f"Context: {context}\n")
     error_type = type(error)
-    sections.append(
-        f"Exception type: {error_type.__module__}.{error_type.__qualname__}\n"
-    )
+    sections.append(f"Exception type: {error_type.__module__}.{error_type.__qualname__}\n")
 
     status_code = _status_code(error)
     if status_code is not None:

@@ -99,10 +99,7 @@ def create_result_store() -> ResultStore:
     default=DEFAULT_RETRIES,
     show_default=True,
     callback=nonnegative_integer,
-    help=(
-        "Retry attempts for rate-limited, server-error, and connection "
-        "failures (0 disables)."
-    ),
+    help=("Retry attempts for rate-limited, server-error, and connection failures (0 disables)."),
 )
 @click.option(
     "--stdout",
@@ -192,9 +189,7 @@ def transcribe(
             operation=Operation.TRANSCRIPTION,
             build_request=build_request,
             request_metadata=transcription_request_metadata,
-            create_service=lambda api_key: TranscriptionService(
-                create_gateway(api_key)
-            ),
+            create_service=lambda api_key: TranscriptionService(create_gateway(api_key)),
             create_store=lambda: create_result_store(),
             format_markdown=format_transcription_markdown,
         ),

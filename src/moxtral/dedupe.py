@@ -69,9 +69,7 @@ def request_fingerprint(metadata: JSONMapping) -> str:
         strings = [item for item in timestamps if isinstance(item, str)]
         if len(strings) == len(timestamps):
             payload["timestamps"] = cast("list[JSONValue]", sorted(strings))
-    canonical = json.dumps(
-        payload, sort_keys=True, ensure_ascii=True, separators=(",", ":")
-    )
+    canonical = json.dumps(payload, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
@@ -149,9 +147,7 @@ def _parse_entry(
     if require_json and not _path_exists(json_path):
         return None
 
-    return DedupeMatch(
-        saved_at=saved_at, markdown=markdown_path, json=json_path, model=model
-    )
+    return DedupeMatch(saved_at=saved_at, markdown=markdown_path, json=json_path, model=model)
 
 
 def _saved_at_text(value: datetime) -> str:
@@ -240,8 +236,7 @@ class DedupeIndex:
             },
         }
         payload = (
-            json.dumps(entry, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
-            + "\n"
+            json.dumps(entry, ensure_ascii=True, sort_keys=True, separators=(",", ":")) + "\n"
         ).encode("utf-8")
 
         self._path.parent.mkdir(parents=True, exist_ok=True)

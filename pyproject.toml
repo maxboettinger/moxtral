@@ -56,7 +56,8 @@ testpaths = ["tests"]
 markers = ["network: hits a real service; deselected by default, run with `uv run pytest -m network`"]
 
 [tool.ruff]
-line-length = 88
+line-length = 100
+extend-exclude = ["docs/superpowers"]  # history plans stay as written; ruff 0.17 formats *.md code blocks
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "RUF", "ANN", "PYI"]   # no `preview`: see project-setup

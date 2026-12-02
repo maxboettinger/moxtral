@@ -147,9 +147,7 @@ def resolve_source(value: str, purpose: str | Operation) -> InputSource:
             or not hostname
             or any(character.isspace() for character in hostname)
         ):
-            raise InputError(
-                "source HTTP(S) URL must include a valid authority and hostname."
-            )
+            raise InputError("source HTTP(S) URL must include a valid authority and hostname.")
         return _resolve_url(value, purpose, parsed)
     if scheme:
         raise InputError(

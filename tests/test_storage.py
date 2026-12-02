@@ -38,9 +38,7 @@ def make_result(
         ),
         request_metadata={"model": "model-v1"},
         response=(
-            response
-            if response is not None
-            else {"pages": [{"index": 0, "markdown": "Héllo 👋"}]}
+            response if response is not None else {"pages": [{"index": 0, "markdown": "Héllo 👋"}]}
         ),
         created_at=datetime(2026, 7, 2, tzinfo=UTC),
     )
@@ -70,9 +68,7 @@ def test_default_directories_and_clock_called_once(
         OutputFormat.MD,
     )
 
-    assert ocr_saved.markdown == (
-        tmp_path / "home/ocr/20260702T123456.123456Z-input.pdf.md"
-    )
+    assert ocr_saved.markdown == (tmp_path / "home/ocr/20260702T123456.123456Z-input.pdf.md")
     assert transcription_saved.markdown == (
         tmp_path / "home/transcriptions/20260702T123456.123456Z-input.pdf.md"
     )

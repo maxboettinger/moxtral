@@ -35,9 +35,7 @@ class FakeSdkError(Exception):
         self.message = message
         self.headers = {"x-request-id": "request-id"}
         self.body = body
-        self.raw_response = (
-            FakeResponse(raw_status_code) if raw_status_code is not None else None
-        )
+        self.raw_response = FakeResponse(raw_status_code) if raw_status_code is not None else None
 
 
 @pytest.mark.parametrize(
@@ -69,9 +67,7 @@ def test_translate_exception_maps_api_statuses(
 
 
 def test_translate_exception_reads_raw_response_status() -> None:
-    translated = translate_exception(
-        FakeSdkError(status_code="not-a-status", raw_status_code=401)
-    )
+    translated = translate_exception(FakeSdkError(status_code="not-a-status", raw_status_code=401))
 
     assert isinstance(translated, ApiError)
     assert translated.status_code == 401
