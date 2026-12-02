@@ -420,7 +420,7 @@ Run the full quality gates:
 uv run pytest --cov=moxtral --cov-report=term-missing
 uv run ruff check .
 uv run ruff format --check .
-uv run pyright
+uv run ty check
 uv lock --check
 uv build
 ```
