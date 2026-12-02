@@ -586,13 +586,13 @@ def test_invalid_retries_are_rejected(source: InputSource, retries: object) -> N
         build_ocr_request(
             source=source,
             model="m",
-            retries=retries,  # type: ignore[arg-type]
+            retries=retries,  # ty: ignore[invalid-argument-type]  # invalid value on purpose
         )
     with pytest.raises(InputError, match="--retries"):
         build_transcription_request(
             source=source,
             model="m",
-            retries=retries,  # type: ignore[arg-type]
+            retries=retries,  # ty: ignore[invalid-argument-type]  # invalid value on purpose
         )
 
 

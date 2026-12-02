@@ -14,7 +14,7 @@ from moxtral.errors import InputError
 TableFormat: TypeAlias = Literal["markdown", "html"]
 Confidence: TypeAlias = Literal["page", "word"]
 TimestampGranularity: TypeAlias = Literal["segment", "word"]
-JSONScalar: TypeAlias = None | bool | int | float | str
+JSONScalar: TypeAlias = bool | int | float | str | None
 JSONValue: TypeAlias = JSONScalar | list["JSONValue"] | dict[str, "JSONValue"]
 JSONMapping: TypeAlias = Mapping[str, JSONValue]
 

@@ -196,7 +196,7 @@ def test_private_mode_skips_fchmod_on_non_posix_platform(
     monkeypatch.setattr(storage.os, "fchmod", unexpected_fchmod, raising=False)
     monkeypatch.setattr(storage.os, "name", "nt")
     try:
-        storage._set_private_mode(  # pyright: ignore[reportPrivateUsage]
+        storage._set_private_mode(
             fd,
             path,
         )

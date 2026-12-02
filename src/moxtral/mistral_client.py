@@ -6,7 +6,7 @@ import mimetypes
 from collections.abc import Callable, Mapping
 from io import BufferedReader
 from types import TracebackType
-from typing import Protocol, cast
+from typing import Protocol, Self, cast
 
 from mistralai.client import Mistral
 from mistralai.client.utils.retries import BackoffStrategy, RetryConfig
@@ -38,7 +38,7 @@ class _SdkClient(Protocol):
     ocr: _OcrEndpoint
     audio: _AudioEndpoint
 
-    def __enter__(self) -> _SdkClient: ...
+    def __enter__(self) -> Self: ...
 
     def __exit__(
         self,
