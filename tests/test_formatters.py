@@ -113,10 +113,7 @@ def test_ocr_markdown_preserves_page_order_and_adjacent_header_footer() -> None:
         "- Model: `effective-model`\n"
     )
     assert rendered.index("<!-- Page 2 -->") < rendered.index("<!-- Page 1 -->")
-    assert (
-        "<!-- Page 2 -->\n\nSecond header\n\nSecond **body**\n\nSecond footer"
-        in rendered
-    )
+    assert "<!-- Page 2 -->\n\nSecond header\n\nSecond **body**\n\nSecond footer" in rendered
     assert rendered.count("Second header") == 1
     assert rendered.count("Second footer") == 1
     assert "First body\n\nwith spacing" in rendered

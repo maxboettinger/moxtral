@@ -68,9 +68,7 @@ def set_value(context: click.Context, name: str, read_stdin: bool) -> None:
         try:
             value = sys.stdin.read().rstrip("\r\n")
         except UnicodeError as error:
-            raise click.ClickException(
-                "Could not read API key from standard input."
-            ) from error
+            raise click.ClickException("Could not read API key from standard input.") from error
         if not value:
             raise click.ClickException("Standard input must not be empty.")
         if "\r" in value or "\n" in value:

@@ -169,14 +169,8 @@ def report_error(
 ) -> None:
     """Translate and safely report a setup or per-source command error."""
     translated = translate_exception(error)
-    line = (
-        f"Setup error: {translated}\n"
-        if source is None
-        else f"{source}: {translated}\n"
-    )
-    debug_context = (
-        setup_debug_context if source is None else f"{source_debug_prefix}: {source}"
-    )
+    line = f"Setup error: {translated}\n" if source is None else f"{source}: {translated}\n"
+    debug_context = setup_debug_context if source is None else f"{source_debug_prefix}: {source}"
     context.consoles.write_stderr(safe_terminal_text(line, secrets))
     if context.debug:
         write_debug_exception(

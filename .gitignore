@@ -9,7 +9,6 @@ wheels/
 htmlcov/
 .pytest_cache/
 .ruff_cache/
-.pyright/
 
 # Virtual environments
 .venv

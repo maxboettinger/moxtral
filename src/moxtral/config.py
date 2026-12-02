@@ -64,13 +64,9 @@ class ConfigStore:
             with self.path.open("rb") as config_file:
                 data = tomllib.load(config_file)
         except (tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
-            raise ConfigError(
-                f"Could not parse configuration file {self.path}: {error}"
-            ) from error
+            raise ConfigError(f"Could not parse configuration file {self.path}: {error}") from error
         except OSError as error:
-            raise ConfigError(
-                f"Could not read configuration file {self.path}: {error}"
-            ) from error
+            raise ConfigError(f"Could not read configuration file {self.path}: {error}") from error
 
         unknown_keys = data.keys() - _SUPPORTED_KEYS
         if unknown_keys:
@@ -79,14 +75,10 @@ class ConfigStore:
 
         config_version = data.get("config_version", 1)
         if type(config_version) is not int or config_version != 1:
-            raise ConfigError(
-                f"Unsupported config_version {config_version!r}; expected 1."
-            )
+            raise ConfigError(f"Unsupported config_version {config_version!r}; expected 1.")
 
         api_key = data.get("api_key")
-        if api_key is not None and (
-            not isinstance(api_key, str) or not api_key.strip()
-        ):
+        if api_key is not None and (not isinstance(api_key, str) or not api_key.strip()):
             raise ConfigError("Configured API key must be a non-blank string.")
 
         return AppConfig(config_version=config_version, api_key=api_key)
@@ -101,8 +93,7 @@ class ConfigStore:
             return configured_key
 
         raise ConfigError(
-            "No API key configured. Set MISTRAL_API_KEY or run "
-            "`moxtral config set api-key`."
+            "No API key configured. Set MISTRAL_API_KEY or run `moxtral config set api-key`."
         )
 
     def set(self, name: str, value: str) -> None:
@@ -137,9 +128,7 @@ class ConfigStore:
             raise ConfigError(f"Unknown configuration name: {name}") from error
 
     def _write(self, config: AppConfig) -> None:
-        data = {
-            key: value for key, value in asdict(config).items() if value is not None
-        }
+        data = {key: value for key, value in asdict(config).items() if value is not None}
         try:
             encoded = tomli_w.dumps(data).encode("utf-8")
         except UnicodeError as error:
@@ -174,9 +163,7 @@ class ConfigStore:
             os.replace(temporary_path, self.path)
             _set_posix_mode(self.path, 0o600)
         except OSError as error:
-            raise ConfigError(
-                f"Could not write configuration file {self.path}: {error}"
-            ) from error
+            raise ConfigError(f"Could not write configuration file {self.path}: {error}") from error
         finally:
             if temporary_path is not None:
                 temporary_path.unlink(missing_ok=True)

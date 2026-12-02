@@ -121,10 +121,7 @@ def create_result_store() -> ResultStore:
     default=DEFAULT_RETRIES,
     show_default=True,
     callback=nonnegative_integer,
-    help=(
-        "Retry attempts for rate-limited, server-error, and connection "
-        "failures (0 disables)."
-    ),
+    help=("Retry attempts for rate-limited, server-error, and connection failures (0 disables)."),
 )
 @click.option(
     "--stdout",
@@ -194,9 +191,7 @@ def ocr(
     dedupe_window: float,
 ) -> None:
     """Extract readable text from local documents, images, or HTTP(S) URLs."""
-    selected_table_format = (
-        None if table_format == "inline" else cast(TableFormat, table_format)
-    )
+    selected_table_format = None if table_format == "inline" else cast(TableFormat, table_format)
     selected_confidence = None if confidence == "none" else cast(Confidence, confidence)
 
     def build_request(source_value: str) -> OcrRequest:

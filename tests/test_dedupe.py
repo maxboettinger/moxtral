@@ -93,9 +93,7 @@ def test_content_key_falls_back_to_the_value_path_when_path_is_unset(
 ) -> None:
     path = tmp_path / "fallback.pdf"
     path.write_bytes(b"fallback bytes")
-    without_path = InputSource(
-        kind=SourceKind.FILE, value=str(path), filename="fallback.pdf"
-    )
+    without_path = InputSource(kind=SourceKind.FILE, value=str(path), filename="fallback.pdf")
 
     assert content_key(without_path) == content_key(make_file_source(path))
 
@@ -182,10 +180,7 @@ def test_fingerprint_canonicalization_is_frozen() -> None:
     """Guards the on-disk index format: this hash must never change."""
     fingerprint = request_fingerprint({"model": "mistral-ocr-latest", "pages": None})
 
-    assert (
-        fingerprint
-        == "db2ef5ae92fdc3ebb908db68e2906daf0ddf9515c6ee18fb51618b6cce08106a"
-    )
+    assert fingerprint == "db2ef5ae92fdc3ebb908db68e2906daf0ddf9515c6ee18fb51618b6cce08106a"
 
 
 # --- DedupeIndex.lookup / record ---------------------------------------------
@@ -267,12 +262,8 @@ def test_record_is_a_noop_when_no_artifact_was_saved(tmp_path: Path) -> None:
     [
         pytest.param(Operation.TRANSCRIPTION, "", "", True, id="exact-identity-match"),
         pytest.param(Operation.OCR, "", "", False, id="different-operation"),
-        pytest.param(
-            Operation.TRANSCRIPTION, "-x", "", False, id="different-content-key"
-        ),
-        pytest.param(
-            Operation.TRANSCRIPTION, "", "-x", False, id="different-fingerprint"
-        ),
+        pytest.param(Operation.TRANSCRIPTION, "-x", "", False, id="different-content-key"),
+        pytest.param(Operation.TRANSCRIPTION, "", "-x", False, id="different-fingerprint"),
     ],
 )
 def test_lookup_requires_operation_content_key_and_fingerprint_to_all_match(

@@ -35,41 +35,45 @@ Issues = "https://github.com/maxboettinger/moxtral/issues"
 Changelog = "https://github.com/maxboettinger/moxtral/blob/main/CHANGELOG.md"
 
 [build-system]
-requires = ["hatchling"]
-build-backend = "hatchling.build"
+requires = ["uv_build>=0.13.6,<0.14.0"]
+build-backend = "uv_build"
 
-[tool.hatch.build.targets.sdist]
-include = [
-    "/README.md",
-    "/pyproject.toml",
-    "/src",
-    "/uv.lock",
-]
-
-[tool.hatch.build.targets.wheel]
-packages = ["src/moxtral"]
-exclude = ["**/docs.md"]
+[tool.uv.build-backend]
+source-include = [".gitignore", "uv.lock"]
+wheel-exclude = ["**/docs.md"]
 
 [dependency-groups]
 dev = [
-    "pyright>=1.1.411,<2",
     "pytest>=9.1.1,<10",
     "pytest-cov>=7.0.0,<8",
-    "ruff>=0.15.20,<0.16",
+    "ruff==0.17.6",
+    "ty==1.0.0",
 ]
 
 [tool.pytest.ini_options]
-addopts = "-ra --strict-config --strict-markers"
+addopts = "-ra --strict-config --strict-markers -m 'not network'"
 testpaths = ["tests"]
+markers = ["network: hits a real service; deselected by default, run with `uv run pytest -m network`"]
 
 [tool.ruff]
-line-length = 88
-target-version = "py311"
+line-length = 100
+extend-exclude = ["docs/superpowers"]  # history plans stay as written; ruff 0.17 formats *.md code blocks
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF", "ANN", "PYI"]   # no `preview`: see project-setup
 
-[tool.pyright]
-include = ["src", "tests"]
-pythonVersion = "3.11"
-typeCheckingMode = "strict"
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["ANN"]
+
+[tool.ty.environment]
+python-version = "3.11"      # lower bound of requires-python
+python-platform = "all"      # CI runs Linux, macOS and Windows
+
+[tool.ty.rules]
+dynamic-function-decorator-return = "error"
+missing-type-argument = "error"
+possibly-unresolved-reference = "warn"
+unsound-return = "error"
+
+[tool.ty.analysis]
+return-type-inference = "always"

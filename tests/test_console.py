@@ -50,12 +50,7 @@ def test_write_stdout_preserves_raw_payload_and_flushes() -> None:
     stdout = FlushTrackingStringIO()
     stderr = StringIO()
     consoles = ConsoleBundle(stdout=stdout, stderr=stderr)
-    payload = (
-        "# Markdown\n"
-        + "a" * 80
-        + '\n{"value":"unchanged"}'
-        + "\x1b]0;hidden-title\x07"
-    )
+    payload = "# Markdown\n" + "a" * 80 + '\n{"value":"unchanged"}' + "\x1b]0;hidden-title\x07"
 
     consoles.write_stdout(payload)
 

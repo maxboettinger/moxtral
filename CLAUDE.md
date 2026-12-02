@@ -5,7 +5,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## What this is
 
 A `moxtral` CLI wrapping Mistral OCR (documents/images → Markdown) and audio
-transcription (audio → text). `src/` layout, packaged with hatchling, managed
+transcription (audio → text). `src/` layout, packaged with uv_build, managed
 with `uv`. Entry point: `moxtral.cli.main:cli`.
 
 ## Commands
@@ -20,13 +20,14 @@ uv run pytest --cov=moxtral --cov-report=term-missing
 
 uv run ruff check .                  # lint
 uv run ruff format --check .         # format check (drop --check to apply)
-uv run pyright                       # type check (strict mode)
+uv run ty check                      # type check (all platforms)
 uv lock --check && uv build          # verify lockfile + build artifacts
 ```
 
-Type checking is **strict** (`typeCheckingMode = "strict"`, includes `tests`).
-Every module uses `from __future__ import annotations`; domain types are frozen,
-slotted dataclasses. Ruff selects `E,F,I,UP,B,SIM,RUF`.
+Type checking is ty (`[tool.ty]` in pyproject.toml, `python-platform = "all"`,
+includes `tests`). Every module uses `from __future__ import annotations`;
+domain types are frozen, slotted dataclasses. Ruff selects
+`E,F,I,UP,B,SIM,RUF,ANN,PYI` (`ANN` off in `tests/`), line length 100.
 
 ## Architecture
 

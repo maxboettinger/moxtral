@@ -161,9 +161,7 @@ def test_local_audio_defaults_save_both_markdown_and_full_json(
     assert request.timestamps == ()
     assert request.timeout_ms == 300_000
 
-    markdown_path = (
-        harness.output_root / "transcriptions" / f"{SAVE_STAMP}-sample.mp3.md"
-    )
+    markdown_path = harness.output_root / "transcriptions" / f"{SAVE_STAMP}-sample.mp3.md"
     json_path = harness.output_root / "transcriptions" / f"{SAVE_STAMP}-sample.mp3.json"
     markdown = markdown_path.read_text(encoding="utf-8")
     envelope = cast(dict[str, object], json.loads(json_path.read_text("utf-8")))
@@ -347,9 +345,7 @@ def test_more_than_100_context_bias_values_fail_without_gateway(
 ) -> None:
     source = make_audio(tmp_path)
     arguments = tuple(
-        argument
-        for number in range(101)
-        for argument in ("--context-bias", f"term-{number}")
+        argument for number in range(101) for argument in ("--context-bias", f"term-{number}")
     )
 
     result = harness.invoke(str(source), *arguments)
@@ -454,9 +450,7 @@ def test_stdout_is_exact_saved_sanitized_markdown_and_still_persists(
     harness: Harness,
     tmp_path: Path,
 ) -> None:
-    harness.gateway.response = {
-        "text": "before\x1b[31mred\x1b[0m\x1b]0;title\x07after\rreturn\x00"
-    }
+    harness.gateway.response = {"text": "before\x1b[31mred\x1b[0m\x1b]0;title\x07after\rreturn\x00"}
     source = make_audio(tmp_path)
 
     result = harness.invoke(str(source), "--stdout", "--format", "md")
@@ -546,9 +540,7 @@ def test_diarized_timestamp_segments_render_readable_markdown(
 
     assert result.exit_code == 0
     separator = "\N{EN DASH}"
-    assert (
-        f"**[00:00:00.000{separator}00:00:01.250] SPEAKER_00:** Hello." in result.stdout
-    )
+    assert f"**[00:00:00.000{separator}00:00:01.250] SPEAKER_00:** Hello." in result.stdout
     assert f"**[00:00:01.250{separator}00:00:02.500] SPEAKER_01:** Hi." in result.stdout
     assert "\nfallback\n" not in result.stdout
 
@@ -750,9 +742,7 @@ def test_keyboard_interrupt_aborts_and_does_not_process_later_sources(
 
 
 def parse_ndjson(output: str) -> list[dict[str, JSONValue]]:
-    return [
-        cast("dict[str, JSONValue]", json.loads(line)) for line in output.splitlines()
-    ]
+    return [cast("dict[str, JSONValue]", json.loads(line)) for line in output.splitlines()]
 
 
 def test_json_emits_records_and_summary(harness: Harness, tmp_path: Path) -> None:
@@ -795,14 +785,10 @@ def test_dry_run_json_needs_no_api_key(tmp_path: Path) -> None:
     assert request["diarize"] is True
 
 
-def test_retries_option_is_passed_through_to_the_request(
-    harness: Harness, tmp_path: Path
-) -> None:
+def test_retries_option_is_passed_through_to_the_request(harness: Harness, tmp_path: Path) -> None:
     source = make_audio(tmp_path)
 
-    result = harness.invoke(
-        "--dry-run", "--json", "--quiet", "--retries", "0", str(source)
-    )
+    result = harness.invoke("--dry-run", "--json", "--quiet", "--retries", "0", str(source))
 
     assert result.exit_code == 0
     records = parse_ndjson(result.stdout)
@@ -820,9 +806,7 @@ def test_quiet_suppresses_progress_lines(harness: Harness, tmp_path: Path) -> No
     assert result.stderr == ""
 
 
-def test_second_identical_invocation_skips_duplicate(
-    harness: Harness, tmp_path: Path
-) -> None:
+def test_second_identical_invocation_skips_duplicate(harness: Harness, tmp_path: Path) -> None:
     source = make_audio(tmp_path)
 
     first = harness.invoke(str(source))
@@ -837,9 +821,7 @@ def test_second_identical_invocation_skips_duplicate(
     assert "0 succeeded, 0 failed, 1 skipped" in second.stderr
 
 
-def test_duplicate_skip_never_resolves_api_key(
-    harness: Harness, tmp_path: Path
-) -> None:
+def test_duplicate_skip_never_resolves_api_key(harness: Harness, tmp_path: Path) -> None:
     source = make_audio(tmp_path)
     first = harness.invoke(str(source))
     assert first.exit_code == 0
@@ -864,17 +846,12 @@ def test_force_reprocesses_and_records_a_second_index_entry(
     assert result.exit_code == 0
     assert len(harness.gateway.requests) == 2
     index_lines = (
-        (harness.output_root / "index.ndjson")
-        .read_text(encoding="utf-8")
-        .strip()
-        .splitlines()
+        (harness.output_root / "index.ndjson").read_text(encoding="utf-8").strip().splitlines()
     )
     assert len(index_lines) == 2
 
 
-def test_same_filename_different_bytes_is_not_a_duplicate(
-    harness: Harness, tmp_path: Path
-) -> None:
+def test_same_filename_different_bytes_is_not_a_duplicate(harness: Harness, tmp_path: Path) -> None:
     first_dir = tmp_path / "a"
     second_dir = tmp_path / "b"
     first_dir.mkdir()
@@ -892,9 +869,7 @@ def test_same_filename_different_bytes_is_not_a_duplicate(
     assert "Skipping duplicate:" not in result.stderr
 
 
-def test_different_request_options_is_not_a_duplicate(
-    harness: Harness, tmp_path: Path
-) -> None:
+def test_different_request_options_is_not_a_duplicate(harness: Harness, tmp_path: Path) -> None:
     source = make_audio(tmp_path)
     harness.invoke(str(source))
 
@@ -905,9 +880,7 @@ def test_different_request_options_is_not_a_duplicate(
     assert "Skipping duplicate:" not in result.stderr
 
 
-def test_stdout_skip_reemits_the_saved_markdown_exactly(
-    harness: Harness, tmp_path: Path
-) -> None:
+def test_stdout_skip_reemits_the_saved_markdown_exactly(harness: Harness, tmp_path: Path) -> None:
     source = make_audio(tmp_path)
     first = harness.invoke(str(source), "--stdout")
     assert first.exit_code == 0
@@ -921,9 +894,7 @@ def test_stdout_skip_reemits_the_saved_markdown_exactly(
     assert second.stdout == saved_content
 
 
-def test_json_skip_record_shape_and_summary_skipped_count(
-    harness: Harness, tmp_path: Path
-) -> None:
+def test_json_skip_record_shape_and_summary_skipped_count(harness: Harness, tmp_path: Path) -> None:
     source = make_audio(tmp_path)
     first = harness.invoke("--json", str(source))
     first_saved = cast("dict[str, JSONValue]", parse_ndjson(first.stdout)[0]["saved"])
@@ -949,9 +920,7 @@ def test_json_skip_record_shape_and_summary_skipped_count(
     }
 
 
-def test_dedupe_window_expiry_reprocesses_a_stale_entry(
-    harness: Harness, tmp_path: Path
-) -> None:
+def test_dedupe_window_expiry_reprocesses_a_stale_entry(harness: Harness, tmp_path: Path) -> None:
     source = make_audio(tmp_path)
     harness.invoke(str(source))
     index_path = harness.output_root / "index.ndjson"
@@ -1000,9 +969,7 @@ def test_dedupe_window_huge_value_skips_instead_of_raising_overflow_error(
     assert "Skipping duplicate:" in result.stderr
 
 
-def test_dedupe_window_tiny_value_forces_reprocessing(
-    harness: Harness, tmp_path: Path
-) -> None:
+def test_dedupe_window_tiny_value_forces_reprocessing(harness: Harness, tmp_path: Path) -> None:
     source = make_audio(tmp_path)
     harness.invoke(str(source))
     index_path = harness.output_root / "index.ndjson"
@@ -1076,9 +1043,7 @@ def test_deleted_artifact_forces_reprocessing(harness: Harness, tmp_path: Path) 
     assert "Skipping duplicate:" not in result.stderr
 
 
-def test_corrupt_index_line_does_not_block_processing(
-    harness: Harness, tmp_path: Path
-) -> None:
+def test_corrupt_index_line_does_not_block_processing(harness: Harness, tmp_path: Path) -> None:
     source = make_audio(tmp_path)
     index_path = harness.output_root / "index.ndjson"
     index_path.parent.mkdir(parents=True, exist_ok=True)

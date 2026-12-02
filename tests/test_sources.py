@@ -201,10 +201,7 @@ def test_windows_reserved_url_name_is_prefixed(
     component: str,
     expected: str,
 ) -> None:
-    assert (
-        resolve_source(f"https://example.test/{component}", "document").filename
-        == expected
-    )
+    assert resolve_source(f"https://example.test/{component}", "document").filename == expected
 
 
 @pytest.mark.parametrize("component", [".", "..", "%2E", "%2E%2E"])

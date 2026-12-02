@@ -383,9 +383,7 @@ def test_v3_diarize_adds_segment_once(source: InputSource) -> None:
 
 
 def test_v2_diarize_does_not_add_segment(source: InputSource) -> None:
-    request = build_transcription_request(
-        source=source, model="voxtral-mini-latest", diarize=True
-    )
+    request = build_transcription_request(source=source, model="voxtral-mini-latest", diarize=True)
     assert request.timestamps == ()
 
 
@@ -586,13 +584,13 @@ def test_invalid_retries_are_rejected(source: InputSource, retries: object) -> N
         build_ocr_request(
             source=source,
             model="m",
-            retries=retries,  # type: ignore[arg-type]
+            retries=retries,  # ty: ignore[invalid-argument-type]  # invalid value on purpose
         )
     with pytest.raises(InputError, match="--retries"):
         build_transcription_request(
             source=source,
             model="m",
-            retries=retries,  # type: ignore[arg-type]
+            retries=retries,  # ty: ignore[invalid-argument-type]  # invalid value on purpose
         )
 
 

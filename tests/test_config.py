@@ -13,7 +13,7 @@ def test_app_config_is_immutable_and_uses_defaults() -> None:
 
     assert config == AppConfig(config_version=1, api_key=None)
     with pytest.raises(AttributeError):
-        config.api_key = "changed"  # type: ignore[misc]
+        config.api_key = "changed"  # ty: ignore[invalid-assignment]  # frozen dataclass: the test asserts the write raises
 
 
 def test_load_absent_file_returns_defaults(tmp_path: Path) -> None:
@@ -42,9 +42,7 @@ def test_explicit_environment_mapping_is_used(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("environment_key", ["", "   "])
-def test_blank_environment_api_key_falls_back_to_file(
-    tmp_path: Path, environment_key: str
-) -> None:
+def test_blank_environment_api_key_falls_back_to_file(tmp_path: Path, environment_key: str) -> None:
     path = tmp_path / "config.toml"
     path.write_text('config_version = 1\napi_key = "file-key"\n', encoding="utf-8")
 

@@ -6,14 +6,14 @@ from contextlib import AbstractContextManager
 from io import BufferedReader
 from pathlib import Path
 from types import TracebackType
-from typing import cast
+from typing import Self, cast
 
 import pytest
 from mistralai.client.utils.retries import RetryConfig
 
 from moxtral.mistral_client import (
     MistralGateway,
-    _retry_config,  # pyright: ignore[reportPrivateUsage]
+    _retry_config,
 )
 from moxtral.models import (
     InputSource,
@@ -97,7 +97,7 @@ class FakeClient(AbstractContextManager["FakeClient"]):
         self.entered = False
         self.exited = False
 
-    def __enter__(self) -> FakeClient:
+    def __enter__(self) -> Self:
         self.entered = True
         return self
 
@@ -426,9 +426,7 @@ def test_sdk_exceptions_propagate_unchanged_and_client_closes(
         if operation == "ocr":
             gateway.ocr(OcrRequest(source=local_source(path), model="ocr"))
         else:
-            gateway.transcribe(
-                TranscriptionRequest(source=local_source(path), model="audio")
-            )
+            gateway.transcribe(TranscriptionRequest(source=local_source(path), model="audio"))
 
     assert raised.value is error
     assert client.exited
