@@ -18,6 +18,7 @@ from moxtral.cli.common import (
     safe_terminal_text,
 )
 from moxtral.config import ConfigStore
+from moxtral.console import OutputWriteError
 from moxtral.dedupe import (
     DEDUPE_INDEX_FILENAME,
     DedupeIndex,
@@ -437,11 +438,13 @@ class _BatchRun(Generic[RequestT]):
             try:
                 key = content_key(request.source, secrets)
                 fingerprint = request_fingerprint(metadata)
+                duplicate = self._find_duplicate(key=key, fingerprint=fingerprint)
+            except OutputWriteError:
+                raise
             except Exception as error:
                 self._report_failure(error, source_value)
                 self._failures += 1
                 return
-            duplicate = self._find_duplicate(key=key, fingerprint=fingerprint)
 
         if duplicate is not None:
             if self._options.write_json_stdout:
@@ -485,12 +488,14 @@ class _BatchRun(Generic[RequestT]):
             if not skip_dedupe_entirely:
                 key = content_key(request.source, secrets)
                 fingerprint = request_fingerprint(metadata)
+                if not self._dedupe.force:
+                    duplicate = self._find_duplicate(key=key, fingerprint=fingerprint)
+        except OutputWriteError:
+            raise
         except Exception as error:
             self._report_failure(error, source_value)
             self._failures += 1
             return
-        if key is not None and fingerprint is not None and not self._dedupe.force:
-            duplicate = self._find_duplicate(key=key, fingerprint=fingerprint)
 
         if duplicate is not None:
             self._emit_duplicate_skip(source_value, duplicate, secrets)

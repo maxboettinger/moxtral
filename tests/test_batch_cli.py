@@ -3,7 +3,7 @@ from __future__ import annotations
 import errno
 from collections.abc import Callable
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import pytest
 from click.testing import _NamedTextIOWrapper
@@ -11,6 +11,7 @@ from conftest import CommandName, FakeSdkError, Harness, make_audio, make_pdf, p
 
 from moxtral.config import ConfigStore
 from moxtral.console import ConsoleBundle
+from moxtral.dedupe import DedupeIndex, DedupeMatch
 from moxtral.models import JSONValue
 
 SourceFactory = Callable[[str], Path]
@@ -572,3 +573,34 @@ def test_failed_progress_output_is_not_a_source_failure(
     assert result.stderr.endswith("Error: Could not write to stderr.\n")
     assert f"{source}: " not in result.stderr
     assert harness.gateway.requests == []
+
+
+@pytest.mark.parametrize("flags", [(), ("--dry-run",)], ids=["run", "dry-run"])
+def test_failed_duplicate_check_fails_only_its_source(
+    harness: Harness,
+    make_source: SourceFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    flags: tuple[str, ...],
+) -> None:
+    first = make_source("first")
+    second = make_source("second")
+    lookup = DedupeIndex.lookup
+    calls = 0
+
+    def fail_once(index: DedupeIndex, **arguments: Any) -> DedupeMatch | None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("fake lookup failure")
+        return lookup(index, **arguments)
+
+    monkeypatch.setattr(DedupeIndex, "lookup", fail_once)
+    result = harness.invoke(str(first), str(second), "--json", *flags)
+
+    assert result.exit_code == 1, result.exception
+    records = parse_ndjson(result.stdout)
+    assert [record.get("status") for record in records[:2]] == [
+        "error",
+        "dry_run" if flags else "ok",
+    ]
+    assert "Summary: 1 succeeded, 1 failed, 0 skipped." in result.stderr
