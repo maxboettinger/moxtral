@@ -103,6 +103,14 @@ def sanitize_terminal_text(text: str) -> str:
     return _strip_terminal_controls(text)
 
 
+class OutputWriteError(Exception):
+    """An I/O error raised by a command output stream."""
+
+    def __init__(self, stream: str, error: OSError) -> None:
+        super().__init__(f"Could not write to {stream}.")
+        self.error = error
+
+
 class TextStream(Protocol):
     """The minimal writable text stream ConsoleBundle needs."""
 

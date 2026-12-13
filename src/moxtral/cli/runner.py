@@ -18,6 +18,7 @@ from moxtral.cli.common import (
     safe_terminal_text,
 )
 from moxtral.config import ConfigStore
+from moxtral.console import OutputWriteError
 from moxtral.dedupe import (
     DEDUPE_INDEX_FILENAME,
     DedupeIndex,
@@ -487,6 +488,8 @@ class _BatchRun(Generic[RequestT]):
                 fingerprint = request_fingerprint(metadata)
                 if not self._dedupe.force:
                     duplicate = self._find_duplicate(key=key, fingerprint=fingerprint)
+        except OutputWriteError:
+            raise
         except Exception as error:
             self._report_failure(error, source_value)
             self._failures += 1
@@ -520,6 +523,8 @@ class _BatchRun(Generic[RequestT]):
                     self._options.output_format,
                     output_dir=self._options.output_dir,
                 )
+        except OutputWriteError:
+            raise
         except Exception as error:
             self._report_failure(error, source_value)
             self._failures += 1

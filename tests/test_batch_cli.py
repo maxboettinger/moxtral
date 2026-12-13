@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import errno
 from collections.abc import Callable
 from pathlib import Path
 from typing import cast
 
 import pytest
+from click.testing import _NamedTextIOWrapper
 from conftest import CommandName, FakeSdkError, Harness, make_audio, make_pdf, parse_ndjson
 
 from moxtral.config import ConfigStore
@@ -481,3 +483,42 @@ def test_input_error_names_the_source_once(harness: Harness, tmp_path: Path) -> 
         "message": "source path does not exist",
         "status_code": None,
     }
+
+
+@pytest.mark.parametrize(
+    ("stream", "prefix"),
+    [("stderr", "Saved:"), ("stdout", "# "), ("stderr", "Summary:")],
+)
+def test_full_output_stream_preserves_saved_result_and_index(
+    harness: Harness,
+    make_source: SourceFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    stream: str,
+    prefix: str,
+) -> None:
+    source = make_source("sample")
+    write = _NamedTextIOWrapper.write
+    failures = 0
+
+    def fail_write(output: _NamedTextIOWrapper, text: str) -> int:
+        nonlocal failures
+        if output.name == f"<{stream}>" and text.startswith(prefix):
+            failures += 1
+            raise OSError(errno.ENOSPC, "fake full disk")
+        return write(output, text)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(_NamedTextIOWrapper, "write", fail_write)
+        failed = harness.invoke(str(source), "--stdout")
+
+    assert failures == 1
+    assert isinstance(failed.exception, SystemExit)
+    assert failed.exit_code == 1
+    assert failed.stderr.count(f"Error: Could not write to {stream}.\n") == 1
+    assert "Traceback" not in failed.stderr
+    assert list(harness.output_root.rglob("*.md"))
+    assert (harness.output_root / "index.ndjson").is_file()
+    retried = harness.invoke(str(source), "--stdout")
+    assert retried.exit_code == 0
+    assert "Skipping duplicate:" in retried.stderr
+    assert len(harness.gateway.requests) == 1
