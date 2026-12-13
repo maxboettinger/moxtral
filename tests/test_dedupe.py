@@ -762,7 +762,7 @@ def test_record_writes_the_whole_line_when_the_system_writes_less(
         patch.setattr(os, "write", lambda fd, data: real_write(fd, data[:7]))
         _record_numbered(index, tmp_path, 1)
 
-    assert index_path.read_bytes().endswith(b"}\n")
+    assert index_path.read_text(encoding="utf-8").endswith("}\n")
     assert _is_indexed(index, 1)
 
 
@@ -810,5 +810,8 @@ def test_concurrent_appends_keep_every_line_whole_despite_short_writes(
     with ThreadPoolExecutor(max_workers=4) as pool:
         list(pool.map(record, range(40)))
 
-    keys = [json.loads(line)["content_key"] for line in index_path.read_text().splitlines()]
+    keys = [
+        json.loads(line)["content_key"]
+        for line in index_path.read_text(encoding="utf-8").splitlines()
+    ]
     assert sorted(keys) == sorted(f"sha256:{number}" for number in range(40))

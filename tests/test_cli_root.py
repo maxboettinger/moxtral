@@ -90,6 +90,11 @@ def test_create_gateway_builds_the_sdk_gateway(module: ModuleType) -> None:
 def test_tests_never_see_the_real_home(tmp_path: Path) -> None:
     assert Path("~/.moxtral").expanduser() == tmp_path / ".moxtral"
 
+    result = CliRunner().invoke(cli, ["config", "path"])
+
+    assert result.exit_code == 0
+    assert result.stdout == f"{tmp_path / '.moxtral' / 'config.toml'}\n"
+
 
 @pytest.mark.parametrize("arguments", [["agent", "--schema"], ["config", "path"]])
 @pytest.mark.parametrize("error_number", [errno.ENOSPC, errno.EPIPE])
