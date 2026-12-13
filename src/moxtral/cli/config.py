@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from moxtral.cli.main import AppContext
 
 
-@click.group()
+@click.group(short_help="Manage CLI configuration.")
 def config() -> None:
     """Manage CLI configuration."""
 

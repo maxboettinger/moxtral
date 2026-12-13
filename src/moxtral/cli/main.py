@@ -36,7 +36,7 @@ class AppContext:
     "config_path",
     type=click.Path(path_type=Path, dir_okay=False),
     default=DEFAULT_CONFIG_PATH,
-    show_default=True,
+    show_default="~/.moxtral/config.toml",
     help="Path to the configuration file.",
 )
 @click.pass_context

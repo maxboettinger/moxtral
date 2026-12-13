@@ -38,13 +38,19 @@ def create_result_store() -> ResultStore:
     return ResultStore()
 
 
-@click.command()
+@click.command(
+    short_help="Transcribe audio files.",
+    epilog="\b\nExamples:\n  moxtral transcribe audio.mp3\n"
+    "  moxtral transcribe --timestamps segment audio.mp3\n\n"
+    "\b\nExit codes: 0 success; 1 source error; 2 usage error; 3 setup error.\n"
+    "Place --debug and --config before the command.",
+)
 @click.argument("sources", metavar="SOURCE...", nargs=-1, required=True)
 @click.option(
     "--model",
     default=DEFAULT_TRANSCRIPTION_MODEL,
     show_default=True,
-    help="Audio transcription model.",
+    help="Voxtral 2 and 3 timestamp rules differ.",
 )
 @click.option(
     "--language",
@@ -69,7 +75,8 @@ def create_result_store() -> ResultStore:
     "--timestamps",
     type=click.Choice(["segment", "word"], case_sensitive=False),
     multiple=True,
-    help="Timestamp granularity to request (repeatable).",
+    help="Repeatable. Voxtral 2: no --language with timestamps. Voxtral 3: segment only; "
+    "diarization adds segment.",
 )
 @batch_options(stdout_help="Also write transcription Markdown to standard output.")
 @click.pass_obj

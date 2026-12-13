@@ -110,7 +110,7 @@ def batch_options(stdout_help: str) -> Callable[[CommandT], CommandT]:
             type=click.Choice(["md", "json", "both"]),
             default="both",
             show_default=True,
-            help="Result file format to save.",
+            help="Select the format of saved files.",
         ),
         click.option(
             "--timeout",

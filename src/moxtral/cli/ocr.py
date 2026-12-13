@@ -36,7 +36,12 @@ def create_result_store() -> ResultStore:
     return ResultStore()
 
 
-@click.command()
+@click.command(
+    short_help="Extract text from documents and images.",
+    epilog="\b\nExamples:\n  moxtral ocr document.pdf\n  moxtral ocr --pages 0,2-4 document.pdf\n\n"
+    "\b\nExit codes: 0 success; 1 source error; 2 usage error; 3 setup error.\n"
+    "Place --debug and --config before the command.",
+)
 @click.argument("sources", metavar="SOURCE...", nargs=-1, required=True)
 @click.option(
     "--model",
@@ -46,7 +51,7 @@ def create_result_store() -> ResultStore:
 )
 @click.option(
     "--pages",
-    help="Page numbers or ranges in API syntax, such as 0,2-4.",
+    help="Zero-based page numbers or ranges, such as 0,2-4.",
 )
 @click.option(
     "--table-format",
@@ -80,7 +85,7 @@ def create_result_store() -> ResultStore:
     "--image-min-size",
     type=int,
     callback=nonnegative_integer,
-    help="Minimum extracted image size (requires --include-images).",
+    help="Minimum image height and width (requires --include-images).",
 )
 @click.option(
     "--include-blocks",
