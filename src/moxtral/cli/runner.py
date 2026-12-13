@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC
 from pathlib import Path
 from typing import TYPE_CHECKING, Generic, Protocol, TypeVar
 
@@ -40,6 +39,7 @@ from moxtral.formatters import (
     build_ok_record,
     build_skipped_record,
     build_summary_record,
+    format_utc_datetime,
     serialize_ndjson,
 )
 from moxtral.models import (
@@ -251,7 +251,7 @@ class _BatchRun(Generic[RequestT]):
         existing_markdown: str | None,
         secrets: tuple[str, ...],
     ) -> None:
-        saved_at_text = match.saved_at.astimezone(UTC).isoformat().replace("+00:00", "Z")
+        saved_at_text = format_utc_datetime(match.saved_at)
         if not self._options.quiet:
             line = (
                 f"Skipping duplicate: {source_value} "
@@ -299,7 +299,7 @@ class _BatchRun(Generic[RequestT]):
             match = self._find_duplicate(key=key, fingerprint=fingerprint)
 
         if match is not None:
-            saved_at_text = match.saved_at.astimezone(UTC).isoformat().replace("+00:00", "Z")
+            saved_at_text = format_utc_datetime(match.saved_at)
             if self._options.write_json_stdout:
                 self._emit_record(
                     build_dry_run_record(

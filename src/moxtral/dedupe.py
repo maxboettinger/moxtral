@@ -5,11 +5,12 @@ import json
 import os
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import cast
 
 from moxtral.errors import InputError
+from moxtral.formatters import format_utc_datetime
 from moxtral.models import (
     InputSource,
     JSONMapping,
@@ -150,12 +151,6 @@ def _parse_entry(
     return DedupeMatch(saved_at=saved_at, markdown=markdown_path, json=json_path, model=model)
 
 
-def _saved_at_text(value: datetime) -> str:
-    if value.utcoffset() is None:
-        raise ValueError("saved_at must be timezone-aware")
-    return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
-
-
 def _resolved_path_text(path: Path | None) -> str | None:
     return None if path is None else str(path.resolve())
 
@@ -229,7 +224,7 @@ class DedupeIndex:
                 "filename": source.filename,
             },
             "model": model,
-            "saved_at": _saved_at_text(self._clock()),
+            "saved_at": format_utc_datetime(self._clock()),
             "artifacts": {
                 "markdown": _resolved_path_text(saved.markdown),
                 "json": _resolved_path_text(saved.json),

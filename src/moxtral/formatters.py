@@ -39,9 +39,10 @@ def format_timestamp(seconds: float) -> str:
     return f"{hours:02d}:{minute:02d}:{second:02d}.{milliseconds:03d}"
 
 
-def _canonical_datetime(value: datetime) -> str:
+def format_utc_datetime(value: datetime) -> str:
+    """Format a timezone-aware datetime as an ISO 8601 UTC string ending in Z."""
     if value.utcoffset() is None:
-        raise ValueError("created_at must be timezone-aware")
+        raise ValueError("datetime must be timezone-aware")
     return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
@@ -68,7 +69,7 @@ def _model(result: ApiResult) -> str:
 def _provenance(result: ApiResult, title: str) -> str:
     return (
         f"# {title}\n\n"
-        f"- Created: `{_canonical_datetime(result.created_at)}`\n"
+        f"- Created: `{format_utc_datetime(result.created_at)}`\n"
         f"- Source: `{result.source.filename}`\n"
         f"- Model: `{_model(result)}`"
     )
@@ -170,7 +171,7 @@ def build_envelope(result: ApiResult, cli_version: str) -> dict[str, JSONValue]:
     """Build the stable, public JSON result envelope."""
     return {
         "schema_version": 1,
-        "created_at": _canonical_datetime(result.created_at),
+        "created_at": format_utc_datetime(result.created_at),
         "source": {
             "kind": result.source.kind.value,
             "value": result.source.value,
@@ -191,7 +192,7 @@ def build_existing_result(
 ) -> dict[str, JSONValue]:
     """Build the saved-result payload shared by skipped and dry-run records."""
     return {
-        "saved_at": _canonical_datetime(saved_at),
+        "saved_at": format_utc_datetime(saved_at),
         "markdown": markdown,
         "json": json_path,
         "model": model,
