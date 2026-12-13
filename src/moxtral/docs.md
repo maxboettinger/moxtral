@@ -149,10 +149,11 @@ Several invariants are enforced structurally across this package:
   two guarantees as before with less machinery: a file is never overwritten
   (enforced by `os.link`'s atomicity), and a visible file is always complete
   (enforced by writing + fsyncing before it's ever linked into a visible name).
-  `ResultStore.prepare()` proves the result directory takes files before a paid
-  call, and `ResultStore.copy()` puts the files of a skipped duplicate into
-  `--output-dir` the same way: a file of that name with the same content counts
-  as the copy, other content takes the next `-N` suffix.
+  `ResultStore.prepare()` proves the result directory takes files and hard links
+  before a paid call, and `ResultStore.copy()` puts the files of a skipped
+  duplicate into `--output-dir` the same way: a regular file of that name with
+  the same content counts as the copy, anything else takes the next `-N` suffix,
+  and the names are fitted to the name limit as `save` fits them.
 - **Best-effort duplicate index**: `dedupe.py`'s `index.ndjson` in the moxtral home is
   append-only (`O_APPEND` + `fsync`, mode `0600`, locked during an append on
   POSIX, waiting at most two seconds for another process; a line that was cut off is closed by the next append); a missing file

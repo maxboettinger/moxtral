@@ -1,3 +1,4 @@
+import errno
 import json
 import os
 from datetime import UTC, datetime, timedelta, timezone
@@ -553,3 +554,72 @@ def test_save_uses_moxtral_home_and_keeps_its_mode(
     assert home.stat().st_mode & 0o777 == 0o755
     assert (home / "ocr").stat().st_mode & 0o777 == 0o700
     assert not (tmp_path / ".moxtral").exists()
+
+
+def test_prepare_fails_when_the_directory_takes_no_hard_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse_link(source: object, destination: object) -> None:
+        raise OSError(errno.EPERM, "hard links are not supported")
+
+    monkeypatch.setattr(storage.os, "link", refuse_link)
+
+    with pytest.raises(PersistenceError, match="hard links are not supported"):
+        ResultStore().prepare(Operation.OCR, tmp_path / "out")
+
+    assert list((tmp_path / "out").iterdir()) == []
+
+
+def test_prepare_leaves_no_probe_file(tmp_path: Path) -> None:
+    ResultStore().prepare(Operation.OCR, tmp_path / "out")
+
+    assert list((tmp_path / "out").iterdir()) == []
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX symlinks")
+def test_copy_does_not_count_a_symlink_as_the_copy(tmp_path: Path) -> None:
+    saved = _saved_pair(tmp_path / "saved")
+    assert saved.markdown is not None
+    output_dir = tmp_path / "out"
+    output_dir.mkdir()
+    (output_dir / saved.markdown.name).symlink_to(saved.markdown)
+
+    copies = ResultStore().copy(Operation.OCR, saved, output_dir)
+
+    assert copies.markdown == output_dir / "20260702T123456.123456Z-1-input.pdf.md"
+    assert not copies.markdown.is_symlink()
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="named pipes need POSIX")
+def test_copy_treats_a_named_pipe_as_a_collision(tmp_path: Path) -> None:
+    saved = _saved_pair(tmp_path / "saved")
+    assert saved.markdown is not None
+    output_dir = tmp_path / "out"
+    output_dir.mkdir()
+    os.mkfifo(output_dir / saved.markdown.name)
+
+    copies = ResultStore().copy(Operation.OCR, saved, output_dir)
+
+    assert copies.markdown == output_dir / "20260702T123456.123456Z-1-input.pdf.md"
+
+
+def test_copy_with_a_collision_suffix_fits_a_long_saved_name(tmp_path: Path) -> None:
+    filename = f"{'a' * 230}.pdf"
+    saved = ResultStore(clock=fixed_clock, version=lambda: "v").save(
+        make_result(filename=filename), "saved", OutputFormat.BOTH, tmp_path / "saved"
+    )
+    assert saved.markdown is not None
+    assert saved.json is not None
+    output_dir = tmp_path / "out"
+    output_dir.mkdir()
+    (output_dir / saved.markdown.name).write_text("other", encoding="utf-8")
+
+    copies = ResultStore().copy(Operation.OCR, saved, output_dir)
+
+    assert copies.markdown is not None
+    assert copies.json is not None
+    for path in (copies.markdown, copies.json):
+        assert len(path.name.encode("utf-8")) <= 255
+        assert "Z-1-" in path.name
+        assert path.name.removesuffix(path.suffix).endswith(".pdf")
+    assert copies.markdown.read_text(encoding="utf-8") == "saved"

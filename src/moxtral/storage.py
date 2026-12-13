@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import os
 import re
+import stat
 import tempfile
 from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
@@ -141,21 +142,52 @@ def _candidate_destinations(
     return {extension: directory / f"{base_name}{extension}" for extension in extensions}
 
 
-def _copy_name(name: str, suffix: int) -> str:
-    """Return a saved file's name with a collision suffix after its timestamp, as `save` does."""
-    if suffix == 0:
-        return name
-    match = _SAVED_NAME.fullmatch(name)
-    if match is None:
-        path = Path(name)
-        return f"{path.stem}-{suffix}{path.suffix}"
-    return f"{match[1]}-{suffix}-{match[2]}"
+def _copy_destinations(
+    directory: Path, names: dict[str, str], suffix: int, name_max: int
+) -> dict[str, Path]:
+    """Return the copy names of saved files, fitted to `name_max` as `save` fits them.
+
+    A collision suffix goes after the timestamp, as in `save`.
+    """
+    extensions = tuple(Path(name).suffix for name in names.values())
+    destinations: dict[str, Path] = {}
+    for key, name in names.items():
+        extension = Path(name).suffix
+        stem = name.removesuffix(extension)
+        match = _SAVED_NAME.fullmatch(stem)
+        if match is not None:
+            fitted = _candidate_destinations(
+                directory=directory,
+                timestamp=match[1],
+                suffix=suffix,
+                source_filename=match[2],
+                extensions=extensions,
+                name_max=name_max,
+            )
+            destinations[key] = fitted[extension]
+        elif suffix == 0:
+            destinations[key] = directory / name
+        else:
+            counter = f"-{suffix}{extension}"
+            byte_limit = name_max - len(counter.encode("utf-8"))
+            destinations[key] = directory / f"{_fit_source_filename(stem, byte_limit)}{counter}"
+    return destinations
 
 
 def _holds(path: Path, content: bytes) -> bool | None:
-    """Return None if the name is free, else whether the file there holds `content`."""
-    if not os.path.lexists(path):
+    """Return None if the name is free, else whether a regular file there holds `content`.
+
+    Only a regular file can count as the copy. A symlink or a named pipe is a collision,
+    and reading a named pipe would block.
+    """
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
         return None
+    except OSError:
+        return False
+    if not stat.S_ISREG(mode):
+        return False
     try:
         return path.read_bytes() == content
     except OSError:
@@ -213,10 +245,18 @@ class ResultStore:
         Call this before a paid request, so that a bad directory costs nothing.
         """
         directory = self._create_directory(operation, output_dir)
+        probes: list[Path] = []
         try:
-            _write_temp_file(b"", directory).unlink()
+            probe = _write_temp_file(b"", directory)
+            probes.append(probe)
+            # `save` publishes its files with hard links, which some file systems lack.
+            linked = probe.with_name(f"{probe.name}.link")
+            os.link(probe, linked)
+            probes.append(linked)
         except OSError as error:
             raise PersistenceError(f"Could not save results in '{directory}': {error}.") from error
+        finally:
+            _unlink_quietly(probes)
 
     def save(
         self,
@@ -315,13 +355,13 @@ class ResultStore:
                 raise PersistenceError(f"Could not read saved result '{path}': {error}.") from error
 
         directory = self._create_directory(operation, output_dir)
+        names = {key: path.name for key, path in files.items()}
+        name_max = _name_max(directory)
         temps: dict[str, Path] = {}
         try:
             suffix = 0
             while True:
-                destinations = {
-                    key: directory / _copy_name(path.name, suffix) for key, path in files.items()
-                }
+                destinations = _copy_destinations(directory, names, suffix, name_max)
                 held = {key: _holds(path, contents[key]) for key, path in destinations.items()}
                 if False not in held.values():
                     missing = {key: path for key, path in destinations.items() if held[key] is None}

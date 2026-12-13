@@ -38,8 +38,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   result was already saved. If Ctrl-C hits while a record is written to stdout,
   the stream ends there, with no further record and no summary.
 - Copy the saved files that `--format` selects into `--output-dir` when a
-  duplicate is skipped, without an API call. A file of that name with the same
-  content counts as the copy, and other content takes the next collision suffix.
+  duplicate is skipped, without an API call. A regular file of that name with the
+  same content counts as the copy. Other content, a symlink, or another file type
+  takes the next collision suffix.
   A failed copy fails the source with `persistence_error`.
 - Add `saved` to the `skipped` record, shaped as in an `ok` record. Both paths
   are `null` without `--output-dir`.
@@ -80,8 +81,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Allow `--dry-run` with `--no-save` without `--json` or `--stdout`.
 - Show `--debug` in error hints, point HTTP 4xx errors at `--debug`, and clarify
   command `--help` text and examples.
-- Check that the result directory takes files before the API call, so a dangling
-  `--output-dir` symlink or a read-only directory no longer loses a paid result.
+- Check that the result directory takes files and hard links before the API
+  call, so a dangling `--output-dir` symlink, a read-only directory, or a file
+  system without hard links no longer loses a paid result.
 - Redact known API keys and strip terminal controls in usage errors.
 - Redact the stored API key even when another field of the configuration file is
   invalid.

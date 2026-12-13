@@ -261,8 +261,8 @@ use --force to reprocess).` plus one `Existing: PATH` line per artifact on
 stderr, re-emits the saved Markdown under `--stdout`, and writes a
 `status: "skipped"` record under `--json`. With `--output-dir`, the skip copies
 the saved files that `--format` selects into that directory and prints a `Saved:`
-line for each. A file of that name with the same content counts as the copy. A
-failed copy fails the source. Pass `--force` to reprocess regardless (this still
+line for each. A regular file of that name with the same content counts as the
+copy; a symlink or another file type there is a collision. A failed copy fails the source. Pass `--force` to reprocess regardless (this still
 records the new result). `--dry-run` runs the same check for free and reports
 what it *would* skip, counting would-be duplicates under `skipped` in the
 dry-run summary. Duplicate checks need no API key, so a run
