@@ -39,16 +39,8 @@ _WINDOWS_RESERVED_STEMS = frozenset(
 )
 
 
-def _is_audio_purpose(purpose: str | Operation) -> bool:
-    if purpose in ("audio", Operation.TRANSCRIPTION):
-        return True
-    if purpose in ("document", Operation.OCR):
-        return False
-    raise InputError("source purpose must be OCR/document or transcription/audio.")
-
-
-def _fallback_filename(purpose: str | Operation) -> str:
-    return "remote-audio" if _is_audio_purpose(purpose) else "remote-document"
+def _fallback_filename(purpose: Operation) -> str:
+    return "remote-audio" if purpose is Operation.TRANSCRIPTION else "remote-document"
 
 
 def _sanitize_filename(filename: str, fallback: str) -> str:
@@ -77,7 +69,7 @@ def _local_ocr_kind(path: Path) -> OcrSourceKind:
 
 def _resolve_url(
     value: str,
-    purpose: str | Operation,
+    purpose: Operation,
     parsed: SplitResult,
 ) -> InputSource:
     fallback = _fallback_filename(purpose)
@@ -91,8 +83,7 @@ def _resolve_url(
     )
 
 
-def _resolve_local(value: str, purpose: str | Operation) -> InputSource:
-    audio = _is_audio_purpose(purpose)
+def _resolve_local(value: str, purpose: Operation) -> InputSource:
     path = Path(value)
     try:
         path = path.expanduser()
@@ -100,7 +91,7 @@ def _resolve_local(value: str, purpose: str | Operation) -> InputSource:
             raise InputError(f"source path does not exist: {path}")
         if not path.is_file():
             raise InputError(f"source path is not a regular file: {path}")
-        if not audio:
+        if purpose is not Operation.TRANSCRIPTION:
             size = path.stat().st_size
             if size > _MAX_INLINE_DOCUMENT_BYTES:
                 raise InputError(
@@ -125,7 +116,7 @@ def _resolve_local(value: str, purpose: str | Operation) -> InputSource:
     )
 
 
-def resolve_source(value: str, purpose: str | Operation) -> InputSource:
+def resolve_source(value: str, purpose: Operation) -> InputSource:
     if _WINDOWS_DRIVE_PATH.match(value) is not None:
         return _resolve_local(value, purpose)
 
