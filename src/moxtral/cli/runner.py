@@ -491,7 +491,7 @@ class _BatchRun(Generic[RequestT]):
                 self._report_failure(error, source_value)
                 return
 
-        self._settle("succeeded")
+        self._settle("succeeded" if duplicate is None else "skipped")
         if duplicate is not None:
             if self._options.write_json_stdout:
                 self._emit_record(
