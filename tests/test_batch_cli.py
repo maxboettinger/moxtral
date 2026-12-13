@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import cast
 
 import pytest
-from conftest import CommandName, FakeSdkError, Harness, make_audio, make_pdf
+from conftest import CommandName, FakeSdkError, Harness, make_audio, make_pdf, parse_ndjson
 
 from moxtral.console import ConsoleBundle
 
@@ -351,3 +351,20 @@ def test_empty_source_file_fails_and_later_sources_go_on(
     assert "1 succeeded, 1 failed, 0 skipped." in result.stderr
     sent = [request.source.path for request in harness.gateway.requests]
     assert sent == ([] if dry_run else [later])
+
+
+def test_input_error_names_the_source_once(harness: Harness, tmp_path: Path) -> None:
+    source = str(tmp_path / "missing.pdf")
+
+    result = harness.invoke(source, "--json")
+
+    assert result.exit_code == 1
+    assert f"{source}: source path does not exist\n" in result.stderr
+    assert result.stderr.count(source) == 1
+    record = parse_ndjson(result.stdout)[0]
+    assert record["source"] == source
+    assert record["error"] == {
+        "code": "input_error",
+        "message": "source path does not exist",
+        "status_code": None,
+    }

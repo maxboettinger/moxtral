@@ -88,9 +88,9 @@ def _resolve_local(value: str, purpose: Operation) -> InputSource:
     try:
         path = path.expanduser()
         if not path.exists():
-            raise InputError(f"source path does not exist: {path}")
+            raise InputError("source path does not exist")
         if not path.is_file():
-            raise InputError(f"source path is not a regular file: {path}")
+            raise InputError("source path is not a regular file")
         size = path.stat().st_size
         if size == 0:
             raise InputError("source file is empty")
@@ -105,7 +105,9 @@ def _resolve_local(value: str, purpose: Operation) -> InputSource:
     except InputError:
         raise
     except (OSError, RuntimeError) as error:
-        raise InputError(f"source path could not be read: {path}: {error}") from error
+        # str() of an OSError repeats the path, which the caller already reports.
+        cause = (isinstance(error, OSError) and error.strerror) or error
+        raise InputError(f"source path could not be read: {cause}") from error
 
     filename = _sanitize_filename(path.name, "local-file")
     return InputSource(
@@ -118,6 +120,8 @@ def _resolve_local(value: str, purpose: Operation) -> InputSource:
 
 
 def resolve_source(value: str, purpose: Operation) -> InputSource:
+    if not value:
+        raise InputError("source is empty")
     if _WINDOWS_DRIVE_PATH.match(value) is not None:
         return _resolve_local(value, purpose)
 

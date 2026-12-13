@@ -275,3 +275,29 @@ def test_oversized_audio_source_is_not_size_limited(tmp_path: Path) -> None:
     source = resolve_source(str(path), Operation.TRANSCRIPTION)
 
     assert source.filename == "long.mp3"
+
+
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        ("", "source is empty"),
+        ("missing.pdf", "source path does not exist"),
+        (".", "source path is not a regular file"),
+    ],
+)
+def test_input_error_message_leaves_out_the_path(value: str, message: str) -> None:
+    with pytest.raises(InputError) as error:
+        resolve_source(value, Operation.OCR)
+
+    assert str(error.value) == message
+
+
+def test_read_error_names_the_cause_without_the_path(tmp_path: Path) -> None:
+    path = tmp_path / "document.pdf"
+    path.write_bytes(b"document")
+    denied = PermissionError(13, "Permission denied", str(path))
+
+    with patch.object(Path, "open", side_effect=denied), pytest.raises(InputError) as error:
+        resolve_source(str(path), Operation.OCR)
+
+    assert str(error.value) == "source path could not be read: Permission denied"
