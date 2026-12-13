@@ -424,7 +424,7 @@ uv run moxtral --help
 Run all quality gates with one command:
 
 ```console
-uv run python scripts/check.py
+uv run --locked python scripts/check.py
 ```
 
 This runs `ruff check .`, `ruff format --check .`, `ty check`, `pytest`,

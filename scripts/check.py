@@ -10,10 +10,10 @@ def main() -> int:
     root = Path(__file__).resolve().parent.parent
     with tempfile.TemporaryDirectory() as output_dir:
         commands = [
-            ["uv", "run", "ruff", "check", "."],
-            ["uv", "run", "ruff", "format", "--check", "."],
-            ["uv", "run", "ty", "check"],
-            ["uv", "run", "pytest"],
+            ["uv", "run", "--locked", "ruff", "check", "."],
+            ["uv", "run", "--locked", "ruff", "format", "--check", "."],
+            ["uv", "run", "--locked", "ty", "check"],
+            ["uv", "run", "--locked", "pytest"],
             ["uv", "lock", "--check"],
             ["uv", "build", "--sdist", "--out-dir", output_dir],
             ["uv", "build", "--wheel", "--out-dir", output_dir],

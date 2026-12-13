@@ -13,7 +13,7 @@ with `uv`. Entry point: `moxtral.cli.main:cli`.
 ```console
 uv sync                              # install locked runtime + dev deps
 uv run moxtral --help                # run the CLI in-tree
-uv run python scripts/check.py       # run all lint, format, type, test, lock, and build gates
+uv run --locked python scripts/check.py  # run all lint, format, type, test, lock, and build gates
 
 uv run ruff check .                  # lint
 uv run ruff format .                 # apply the formatter
