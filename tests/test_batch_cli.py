@@ -252,6 +252,30 @@ def test_known_key_in_a_url_or_model_never_reaches_the_index_or_a_file_name(
     assert [path.name for path in saved_dir.iterdir() if "config-secret" in path.name] == []
 
 
+def test_output_dir_with_a_known_key_is_not_indexed(
+    harness: Harness, make_source: SourceFactory, tmp_path: Path
+) -> None:
+    source = make_source("sample")
+    output_dir = tmp_path / "config-secret"
+    unrelated = tmp_path / "[REDACTED]"
+    unrelated.mkdir()
+
+    for _ in range(2):
+        result = harness.invoke(str(source), "--output-dir", str(output_dir), "--stdout")
+        assert result.exit_code == 0, result.stderr
+        assert (
+            "Warning: could not record result for duplicate detection: "
+            "the result path contains an API key." in result.stderr
+        )
+        assert "config-secret" not in result.stderr
+        for saved in output_dir.glob("*.md"):
+            (unrelated / saved.name).write_text("unrelated content", encoding="utf-8")
+
+    assert "unrelated content" not in result.stdout
+    assert len(harness.gateway.requests) == 2
+    assert not (harness.output_root / "index.ndjson").exists()
+
+
 def test_url_with_a_known_key_is_the_same_source_wherever_the_key_comes_from(
     harness: Harness,
 ) -> None:

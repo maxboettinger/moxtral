@@ -95,7 +95,8 @@ match) — retry count is an execution detail, not part of a request's identity.
 `DedupeIndex.lookup()` / `.record()` read and append the append-only
 `~/.moxtral/index.ndjson` that the batch runner in [`cli/`](cli/docs.md) uses
 to skip duplicates and then record new results. `.record()` redacts known keys
-from every descriptive field.
+from every descriptive field. It writes no entry, and raises `OSError`, when an
+artifact path contains a known key.
 
 ### Things to Know
 

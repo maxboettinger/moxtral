@@ -163,7 +163,13 @@ def _parse_entry(
 
 
 def _resolved_path_text(path: Path | None, secrets: tuple[str, ...]) -> str | None:
-    return None if path is None else redact(str(path.resolve()), secrets)
+    if path is None:
+        return None
+    text = str(path.resolve())
+    # A redacted path would name a different file, so such a result is not indexed at all.
+    if redact(text, secrets) != text:
+        raise OSError("the result path contains an API key")
+    return text
 
 
 def _lock_until_closed(fd: int) -> None:

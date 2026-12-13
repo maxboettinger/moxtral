@@ -267,7 +267,8 @@ where every source is a duplicate exits `0` without ever resolving a key.
 
 The index lives at `~/.moxtral/index.ndjson` (created automatically, `0600`,
 best-effort — a read/write problem falls back to processing normally with a
-warning) and is never written to with `--no-save`.
+warning) and is never written to with `--no-save`. A result saved to a path that
+contains a known API key is not indexed.
 
 ---
 

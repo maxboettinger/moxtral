@@ -677,7 +677,7 @@ def test_lookup_ignores_the_content_key_in_other_fields(tmp_path: Path) -> None:
 def test_record_redacts_known_secrets_in_every_descriptive_field(tmp_path: Path) -> None:
     index_path = tmp_path / "index.ndjson"
     index = DedupeIndex(index_path, clock=FakeClock(datetime(2026, 7, 1, tzinfo=UTC)))
-    directory = tmp_path / "fake-key"
+    directory = tmp_path / "results"
     directory.mkdir()
 
     index.record(
@@ -696,6 +696,25 @@ def test_record_redacts_known_secrets_in_every_descriptive_field(tmp_path: Path)
     assert entry["content_key"] == "sha256:abc123"
     assert entry["source"]["filename"] == "[REDACTED].pdf"
     assert entry["model"] == "model-[REDACTED]"
+
+
+def test_record_writes_no_entry_for_an_artifact_path_with_a_known_secret(tmp_path: Path) -> None:
+    index_path = tmp_path / "index.ndjson"
+    directory = tmp_path / "fake-key"
+    directory.mkdir()
+
+    with pytest.raises(OSError, match="the result path contains an API key"):
+        DedupeIndex(index_path).record(
+            operation=Operation.OCR,
+            content_key="sha256:abc123",
+            request_fingerprint="fingerprint-1",
+            source=make_file_source(tmp_path / "a.pdf"),
+            model=None,
+            saved=SavedResult(markdown=None, json=directory / "a.json"),
+            secrets=("fake-key",),
+        )
+
+    assert not index_path.exists()
 
 
 @pytest.mark.parametrize("existing_default", [False, True])
