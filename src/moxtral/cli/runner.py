@@ -10,6 +10,8 @@ import click
 from moxtral.cli.common import (
     candidate_secrets,
     extend_secrets,
+    nonnegative_integer,
+    positive_days,
     redact_result,
     report_error,
     safe_terminal_text,
@@ -43,6 +45,7 @@ from moxtral.formatters import (
     serialize_ndjson,
 )
 from moxtral.models import (
+    DEFAULT_RETRIES,
     ApiResult,
     InputSource,
     JSONValue,
@@ -65,6 +68,7 @@ class SourcedRequest(Protocol):
 
 RequestT = TypeVar("RequestT", bound=SourcedRequest)
 RequestT_contra = TypeVar("RequestT_contra", bound=SourcedRequest, contravariant=True)
+CommandT = TypeVar("CommandT", bound=Callable[..., object])
 
 
 class BatchService(Protocol[RequestT_contra]):
@@ -90,6 +94,117 @@ class DedupeOptions:
 
     force: bool
     window_days: float
+
+
+def batch_options(stdout_help: str) -> Callable[[CommandT], CommandT]:
+    """Declare the output and dedupe options that every batch command takes."""
+    options = (
+        click.option(
+            "--output-dir",
+            type=click.Path(path_type=Path, file_okay=False),
+            help="Directory in which to save result files.",
+        ),
+        click.option(
+            "--format",
+            "output_format",
+            type=click.Choice(["md", "json", "both"]),
+            default="both",
+            show_default=True,
+            help="Result file format to save.",
+        ),
+        click.option(
+            "--timeout",
+            type=float,
+            default=300.0,
+            show_default=True,
+            help="Request timeout in seconds.",
+        ),
+        click.option(
+            "--retries",
+            type=int,
+            default=DEFAULT_RETRIES,
+            show_default=True,
+            callback=nonnegative_integer,
+            help=(
+                "Retry attempts for rate-limited, server-error, "
+                "and connection failures (0 disables)."
+            ),
+        ),
+        click.option(
+            "--stdout",
+            "write_stdout",
+            is_flag=True,
+            help=stdout_help,
+        ),
+        click.option(
+            "--json",
+            "write_json",
+            is_flag=True,
+            help="Write NDJSON result records to standard output (one per source).",
+        ),
+        click.option(
+            "--quiet",
+            is_flag=True,
+            help="Suppress progress and summary output.",
+        ),
+        click.option(
+            "--no-save",
+            is_flag=True,
+            help="Do not save result files (requires --json or --stdout).",
+        ),
+        click.option(
+            "--dry-run",
+            is_flag=True,
+            help="Validate sources and options without calling the API.",
+        ),
+        click.option(
+            "--force",
+            is_flag=True,
+            help="Process the source even if an identical recent result exists.",
+        ),
+        click.option(
+            "--dedupe-window",
+            type=float,
+            default=30.0,
+            show_default=True,
+            metavar="DAYS",
+            callback=positive_days,
+            help="Look-back window in days for skipping identical, already-saved results.",
+        ),
+    )
+
+    def decorate(command: CommandT) -> CommandT:
+        # Applied last to first, so --help lists the options in the order above.
+        for option in reversed(options):
+            command = option(command)
+        return command
+
+    return decorate
+
+
+def build_batch_options(
+    *,
+    output_dir: Path | None,
+    output_format: str,
+    write_stdout: bool,
+    write_json: bool,
+    quiet: bool,
+    no_save: bool,
+    dry_run: bool,
+    force: bool,
+    dedupe_window: float,
+) -> tuple[OutputOptions, DedupeOptions]:
+    """Group the parsed values of `batch_options` for `run_batch`."""
+    output = OutputOptions(
+        output_format=OutputFormat(output_format),
+        output_dir=output_dir,
+        write_markdown_stdout=write_stdout,
+        write_json_stdout=write_json,
+        quiet=quiet,
+        no_save=no_save,
+        dry_run=dry_run,
+    )
+    return output, DedupeOptions(force=force, window_days=dedupe_window)
 
 
 @dataclass(frozen=True, slots=True)

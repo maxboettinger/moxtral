@@ -5,16 +5,14 @@ from typing import TYPE_CHECKING, cast
 
 import click
 
-from moxtral.cli.common import nonnegative_integer, positive_days
-from moxtral.cli.runner import BatchPlan, DedupeOptions, OutputOptions, run_batch
+from moxtral.cli.common import nonnegative_integer
+from moxtral.cli.runner import BatchPlan, batch_options, build_batch_options, run_batch
 from moxtral.formatters import format_ocr_markdown
 from moxtral.mistral_client import MistralGateway
 from moxtral.models import (
-    DEFAULT_RETRIES,
     Confidence,
     OcrRequest,
     Operation,
-    OutputFormat,
     TableFormat,
     build_ocr_request,
     ocr_request_metadata,
@@ -94,75 +92,7 @@ def create_result_store() -> ResultStore:
     show_default=True,
     help="Confidence score granularity.",
 )
-@click.option(
-    "--output-dir",
-    type=click.Path(path_type=Path, file_okay=False),
-    help="Directory in which to save result files.",
-)
-@click.option(
-    "--format",
-    "output_format",
-    type=click.Choice(["md", "json", "both"]),
-    default="both",
-    show_default=True,
-    help="Result file format to save.",
-)
-@click.option(
-    "--timeout",
-    type=float,
-    default=300.0,
-    show_default=True,
-    help="Request timeout in seconds.",
-)
-@click.option(
-    "--retries",
-    type=int,
-    default=DEFAULT_RETRIES,
-    show_default=True,
-    callback=nonnegative_integer,
-    help=("Retry attempts for rate-limited, server-error, and connection failures (0 disables)."),
-)
-@click.option(
-    "--stdout",
-    "write_stdout",
-    is_flag=True,
-    help="Also write OCR Markdown to standard output.",
-)
-@click.option(
-    "--json",
-    "write_json",
-    is_flag=True,
-    help="Write NDJSON result records to standard output (one per source).",
-)
-@click.option(
-    "--quiet",
-    is_flag=True,
-    help="Suppress progress and summary output.",
-)
-@click.option(
-    "--no-save",
-    is_flag=True,
-    help="Do not save result files (requires --json or --stdout).",
-)
-@click.option(
-    "--dry-run",
-    is_flag=True,
-    help="Validate sources and options without calling the API.",
-)
-@click.option(
-    "--force",
-    is_flag=True,
-    help="Process the source even if an identical recent result exists.",
-)
-@click.option(
-    "--dedupe-window",
-    type=float,
-    default=30.0,
-    show_default=True,
-    metavar="DAYS",
-    callback=positive_days,
-    help="Look-back window in days for skipping identical, already-saved results.",
-)
+@batch_options(stdout_help="Also write OCR Markdown to standard output.")
 @click.pass_obj
 def ocr(
     context: AppContext,
@@ -210,6 +140,17 @@ def ocr(
             retries=retries,
         )
 
+    output, dedupe = build_batch_options(
+        output_dir=output_dir,
+        output_format=output_format,
+        write_stdout=write_stdout,
+        write_json=write_json,
+        quiet=quiet,
+        no_save=no_save,
+        dry_run=dry_run,
+        force=force,
+        dedupe_window=dedupe_window,
+    )
     run_batch(
         context,
         sources,
@@ -223,14 +164,6 @@ def ocr(
             create_store=create_result_store,
             format_markdown=format_ocr_markdown,
         ),
-        OutputOptions(
-            output_format=OutputFormat(output_format),
-            output_dir=output_dir,
-            write_markdown_stdout=write_stdout,
-            write_json_stdout=write_json,
-            quiet=quiet,
-            no_save=no_save,
-            dry_run=dry_run,
-        ),
-        DedupeOptions(force=force, window_days=dedupe_window),
+        output,
+        dedupe,
     )
