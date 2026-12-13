@@ -54,7 +54,6 @@ def _is_internal_request_key(key: str) -> bool:
     return (
         "apikey" in normalized
         or "config" in normalized
-        or normalized == "path"
         or normalized.startswith("path")
         or normalized.endswith("path")
     )
