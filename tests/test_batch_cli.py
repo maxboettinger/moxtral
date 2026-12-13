@@ -331,3 +331,23 @@ def test_dry_run_accepts_no_save_without_an_output_stream(
     assert "Would process:" in result.stderr
     assert harness.gateway.requests == []
     assert not saved_dir.exists()
+
+
+@pytest.mark.parametrize("dry_run", [(), ("--dry-run",)])
+def test_empty_source_file_fails_and_later_sources_go_on(
+    harness: Harness,
+    make_source: SourceFactory,
+    tmp_path: Path,
+    dry_run: tuple[str, ...],
+) -> None:
+    empty = tmp_path / ("empty.pdf" if harness.operation == "ocr" else "empty.mp3")
+    empty.touch()
+    later = make_source("later")
+
+    result = harness.invoke(str(empty), str(later), *dry_run)
+
+    assert result.exit_code == 1
+    assert "source file is empty" in result.stderr
+    assert "1 succeeded, 1 failed, 0 skipped." in result.stderr
+    sent = [request.source.path for request in harness.gateway.requests]
+    assert sent == ([] if dry_run else [later])

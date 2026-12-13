@@ -91,14 +91,15 @@ def _resolve_local(value: str, purpose: Operation) -> InputSource:
             raise InputError(f"source path does not exist: {path}")
         if not path.is_file():
             raise InputError(f"source path is not a regular file: {path}")
-        if purpose is not Operation.TRANSCRIPTION:
-            size = path.stat().st_size
-            if size > _MAX_INLINE_DOCUMENT_BYTES:
-                raise InputError(
-                    f"source file is {size} bytes; local OCR sources are sent "
-                    "inline as base64 and are limited to 50 MB. Reduce the "
-                    "document or host it at an HTTP(S) URL instead."
-                )
+        size = path.stat().st_size
+        if size == 0:
+            raise InputError("source file is empty")
+        if purpose is not Operation.TRANSCRIPTION and size > _MAX_INLINE_DOCUMENT_BYTES:
+            raise InputError(
+                f"source file is {size} bytes; local OCR sources are sent "
+                "inline as base64 and are limited to 50 MB. Reduce the "
+                "document or host it at an HTTP(S) URL instead."
+            )
         with path.open("rb"):
             pass
     except InputError:
