@@ -283,12 +283,5 @@ def serialize_ndjson(value: object) -> str:
 
 def serialize_json(value: object) -> str:
     """Serialize a strict, readable UTF-8 JSON document."""
-    return (
-        json.dumps(
-            value,
-            ensure_ascii=False,
-            indent=2,
-            allow_nan=False,
-        )
-        + "\n"
-    )
+    document = json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False)
+    return re.sub(r"[\x7f-\x9f]", lambda match: f"\\u{ord(match[0]):04X}", document) + "\n"

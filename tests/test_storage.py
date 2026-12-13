@@ -163,6 +163,19 @@ def test_save_honors_format_and_exact_custom_directory(
             assert saved.json.stat().st_mode & 0o777 == 0o600
 
 
+def test_saved_json_escapes_del_and_c1_without_changing_values(tmp_path: Path) -> None:
+    controls = "".join(chr(code) for code in range(0x7F, 0xA0))
+    response = {"text": controls, "escaped": "\\\x9b31m", "unicode": "é中"}
+
+    saved = ResultStore(tmp_path).save(make_result(response=response), "", OutputFormat.JSON)
+
+    assert saved.json is not None
+    document = saved.json.read_text(encoding="utf-8")
+    assert not set(controls).intersection(document)
+    assert "é中" in document
+    assert json.loads(document)["response"] == response
+
+
 def test_save_works_when_fchmod_is_unavailable(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
