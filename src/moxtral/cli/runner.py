@@ -244,7 +244,8 @@ def _existing_result(match: DedupeMatch, secrets: tuple[str, ...]) -> dict[str, 
 def _validate_output_options(options: OutputOptions) -> None:
     if options.write_json_stdout and options.write_markdown_stdout:
         raise click.UsageError("--json cannot be combined with --stdout.")
-    if options.no_save and not (options.write_json_stdout or options.write_markdown_stdout):
+    writes_stdout = options.write_json_stdout or options.write_markdown_stdout
+    if options.no_save and not (writes_stdout or options.dry_run):
         raise click.UsageError("--no-save requires --json or --stdout.")
     if options.no_save and options.output_dir is not None:
         raise click.UsageError("--no-save cannot be combined with --output-dir.")

@@ -316,3 +316,18 @@ def test_output_dir_note_is_only_for_a_loud_skip(
 
     assert result.exit_code == 0
     assert "--output-dir" not in result.stderr
+
+
+def test_dry_run_accepts_no_save_without_an_output_stream(
+    harness: Harness,
+    make_source: SourceFactory,
+    saved_dir: Path,
+) -> None:
+    source = make_source("sample")
+
+    result = harness.invoke(str(source), "--dry-run", "--no-save")
+
+    assert result.exit_code == 0, result.stderr
+    assert "Would process:" in result.stderr
+    assert harness.gateway.requests == []
+    assert not saved_dir.exists()
