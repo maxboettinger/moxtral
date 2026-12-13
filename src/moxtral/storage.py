@@ -139,9 +139,12 @@ def _candidate_destinations(
     return {extension: directory / f"{base_name}{extension}" for extension in extensions}
 
 
-def _is_below(path: Path, directory: Path) -> bool:
+def _is_within(path: Path, directory: Path) -> bool:
+    """Return whether `path` is `directory` or lies below it."""
     try:
-        return directory.resolve() in path.resolve().parents
+        resolved = path.resolve()
+        target = directory.resolve()
+        return resolved == target or target in resolved.parents
     except (OSError, RuntimeError):
         # Let mkdir handle paths that could not be resolved.
         return False
@@ -206,7 +209,7 @@ class ResultStore:
             else:
                 if os.name == "posix":
                     default_base = Path("~/.moxtral").expanduser()
-                    if _is_below(destination_dir, default_base):
+                    if _is_within(destination_dir, default_base):
                         create_private_directories(default_base)
                 destination_dir.mkdir(parents=True, exist_ok=True)
         except OSError as error:

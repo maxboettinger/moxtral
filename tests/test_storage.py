@@ -431,3 +431,22 @@ def test_existing_file_is_never_overwritten(tmp_path: Path) -> None:
     assert saved.markdown == output_dir / "20260702T123456.123456Z-1-input.pdf.md"
     assert saved.markdown is not None
     assert saved.markdown.read_text(encoding="utf-8") == "new"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX directory modes")
+@pytest.mark.parametrize("spelling", ["absolute", "relative", "symlink"])
+def test_save_to_the_default_base_itself_creates_it_privately(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spelling: str
+) -> None:
+    base = tmp_path / ".moxtral"
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "link").symlink_to(base)
+    output_dir = {"absolute": base, "relative": Path(".moxtral"), "symlink": tmp_path / "link"}
+
+    previous = os.umask(0o022)
+    try:
+        ResultStore().save(make_result(), "ocr", OutputFormat.MD, output_dir=output_dir[spelling])
+    finally:
+        os.umask(previous)
+
+    assert base.stat().st_mode & 0o777 == 0o700
