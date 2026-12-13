@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Generic, Protocol, TypeVar
+from typing import TYPE_CHECKING, Generic, ParamSpec, Protocol, TypeVar
 
 import click
 
@@ -31,6 +31,7 @@ from moxtral.errors import (
     EXIT_SETUP,
     ApiError,
     ConfigError,
+    InputError,
     error_code,
     redact,
     translate_exception,
@@ -71,6 +72,8 @@ class SourcedRequest(Protocol):
 RequestT = TypeVar("RequestT", bound=SourcedRequest)
 RequestT_contra = TypeVar("RequestT_contra", bound=SourcedRequest, contravariant=True)
 CommandT = TypeVar("CommandT", bound=Callable[..., object])
+_P = ParamSpec("_P")
+_T = TypeVar("_T")
 
 
 class BatchService(Protocol[RequestT_contra]):
@@ -185,6 +188,14 @@ def batch_options(stdout_help: str) -> Callable[[CommandT], CommandT]:
         return command
 
     return decorate
+
+
+def validate_options(factory: Callable[_P, _T], *args: _P.args, **options: _P.kwargs) -> _T:
+    """Run an option validator once and report a bad value as a usage error (exit 2)."""
+    try:
+        return factory(*args, **options)
+    except InputError as error:
+        raise click.UsageError(str(error)) from error
 
 
 def build_batch_options(

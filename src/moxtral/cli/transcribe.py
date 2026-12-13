@@ -5,14 +5,20 @@ from typing import TYPE_CHECKING, cast
 
 import click
 
-from moxtral.cli.runner import BatchPlan, batch_options, build_batch_options, run_batch
+from moxtral.cli.runner import (
+    BatchPlan,
+    batch_options,
+    build_batch_options,
+    run_batch,
+    validate_options,
+)
 from moxtral.formatters import format_transcription_markdown
 from moxtral.models import (
     DEFAULT_TRANSCRIPTION_MODEL,
     Operation,
     TimestampGranularity,
     TranscriptionRequest,
-    build_transcription_request,
+    transcription_request_factory,
     transcription_request_metadata,
 )
 from moxtral.services.transcription import (
@@ -112,18 +118,20 @@ def transcribe(
     """Transcribe local audio files or HTTP(S) URLs into text."""
     selected_timestamps = cast("tuple[TimestampGranularity, ...]", timestamps)
 
+    with_source = validate_options(
+        transcription_request_factory,
+        model=model,
+        language=language,
+        temperature=temperature,
+        diarize=diarize,
+        context_bias=context_bias,
+        timestamps=selected_timestamps,
+        timeout_seconds=timeout,
+        retries=retries,
+    )
+
     def build_request(source_value: str) -> TranscriptionRequest:
-        return build_transcription_request(
-            source=resolve_source(source_value, Operation.TRANSCRIPTION),
-            model=model,
-            language=language,
-            temperature=temperature,
-            diarize=diarize,
-            context_bias=context_bias,
-            timestamps=selected_timestamps,
-            timeout_seconds=timeout,
-            retries=retries,
-        )
+        return with_source(resolve_source(source_value, Operation.TRANSCRIPTION))
 
     output, dedupe = build_batch_options(
         output_dir=output_dir,

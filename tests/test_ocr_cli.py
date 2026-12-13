@@ -263,10 +263,10 @@ def test_invalid_source_fails_without_gateway_call(
 
 
 @pytest.mark.parametrize(
-    ("source_exists", "arguments", "message"),
+    ("source_exists", "arguments", "message", "exit_code"),
     [
-        (False, (), "does not exist"),
-        (True, ("--pages", "4-2"), "ascending"),
+        (False, (), "does not exist", 1),
+        (True, ("--pages", "4-2"), "ascending", 2),
     ],
 )
 def test_invalid_input_is_reported_before_missing_api_key_or_runtime_creation(
@@ -275,6 +275,7 @@ def test_invalid_input_is_reported_before_missing_api_key_or_runtime_creation(
     source_exists: bool,
     arguments: tuple[str, ...],
     message: str,
+    exit_code: int,
 ) -> None:
     source = tmp_path / "source.pdf"
     if source_exists:
@@ -300,7 +301,7 @@ def test_invalid_input_is_reported_before_missing_api_key_or_runtime_creation(
         env={"MISTRAL_API_KEY": ""},
     )
 
-    assert result.exit_code == 1
+    assert result.exit_code == exit_code
     assert message in result.stderr
     assert "No API key configured" not in result.stderr
     assert gateway_factory_called is False

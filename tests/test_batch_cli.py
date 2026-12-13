@@ -549,6 +549,43 @@ def test_empty_source_file_fails_and_later_sources_go_on(
     assert sent == ([] if dry_run else [later])
 
 
+@pytest.mark.parametrize("mode", [(), ("--json",), ("--dry-run", "--json")])
+@pytest.mark.parametrize(
+    ("operation", "arguments", "message"),
+    [
+        ("ocr", ("--pages", "abc"), "--pages must"),
+        ("ocr", ("--timeout", "0"), "--timeout must"),
+        ("ocr", ("--image-limit", "3"), "require --include-images"),
+        ("ocr", ("--model", " "), "--model must not be blank"),
+        ("transcribe", ("--language", " "), "--language must not be blank"),
+        ("transcribe", ("--temperature", "nan"), "--temperature must be finite"),
+        ("transcribe", ("--context-bias", " "), "--context-bias values must not be blank"),
+        (
+            "transcribe",
+            ("--model", "voxtral-mini-latest", "--language", "de", "--timestamps", "segment"),
+            "cannot be combined with --timestamps on Voxtral 2",
+        ),
+        ("transcribe", ("--timestamps", "word"), "not supported by Voxtral 3"),
+    ],
+)
+def test_bad_option_value_fails_once_before_the_source_loop(
+    harness: Harness,
+    make_source: SourceFactory,
+    arguments: tuple[str, ...],
+    message: str,
+    mode: tuple[str, ...],
+) -> None:
+    sources = [str(make_source("a")), str(make_source("b"))]
+
+    result = harness.invoke(*sources, *arguments, *mode)
+
+    assert result.exit_code == 2
+    assert result.stdout == ""
+    assert result.stderr.count(message) == 1
+    assert harness.gateway.requests == []
+    assert harness.api_keys == []
+
+
 def test_input_error_names_the_source_once(harness: Harness, tmp_path: Path) -> None:
     source = str(tmp_path / "missing.pdf")
 

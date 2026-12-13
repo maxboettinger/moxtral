@@ -6,14 +6,20 @@ from typing import TYPE_CHECKING, cast
 import click
 
 from moxtral.cli.common import nonnegative_integer
-from moxtral.cli.runner import BatchPlan, batch_options, build_batch_options, run_batch
+from moxtral.cli.runner import (
+    BatchPlan,
+    batch_options,
+    build_batch_options,
+    run_batch,
+    validate_options,
+)
 from moxtral.formatters import format_ocr_markdown
 from moxtral.models import (
     Confidence,
     OcrRequest,
     Operation,
     TableFormat,
-    build_ocr_request,
+    ocr_request_factory,
     ocr_request_metadata,
 )
 from moxtral.services.ocr import OcrGateway, OcrService
@@ -134,22 +140,24 @@ def ocr(
     selected_table_format = None if table_format == "inline" else cast(TableFormat, table_format)
     selected_confidence = None if confidence == "none" else cast(Confidence, confidence)
 
+    with_source = validate_options(
+        ocr_request_factory,
+        model=model,
+        pages=pages,
+        table_format=selected_table_format,
+        extract_header=extract_header,
+        extract_footer=extract_footer,
+        include_images=include_images,
+        image_limit=image_limit,
+        image_min_size=image_min_size,
+        include_blocks=include_blocks,
+        confidence=selected_confidence,
+        timeout_seconds=timeout,
+        retries=retries,
+    )
+
     def build_request(source_value: str) -> OcrRequest:
-        return build_ocr_request(
-            source=resolve_source(source_value, Operation.OCR),
-            model=model,
-            pages=pages,
-            table_format=selected_table_format,
-            extract_header=extract_header,
-            extract_footer=extract_footer,
-            include_images=include_images,
-            image_limit=image_limit,
-            image_min_size=image_min_size,
-            include_blocks=include_blocks,
-            confidence=selected_confidence,
-            timeout_seconds=timeout,
-            retries=retries,
-        )
+        return with_source(resolve_source(source_value, Operation.OCR))
 
     output, dedupe = build_batch_options(
         output_dir=output_dir,

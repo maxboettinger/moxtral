@@ -208,7 +208,7 @@ def test_word_timestamps_on_default_model_fail_without_gateway_call(
 
     result = harness.invoke(str(source), "--timestamps", "word")
 
-    assert result.exit_code == 1
+    assert result.exit_code == 2
     assert "segment" in result.stderr
     assert harness.gateway.requests == []
 
@@ -229,7 +229,7 @@ def test_v2_model_keeps_language_timestamps_exclusion(
         "segment",
     )
 
-    assert result.exit_code == 1
+    assert result.exit_code == 2
     assert "cannot be combined" in result.stderr
     assert harness.gateway.requests == []
 
@@ -272,7 +272,7 @@ def test_more_than_100_context_bias_values_fail_without_gateway(
 
     result = harness.invoke(str(source), *arguments)
 
-    assert result.exit_code == 1
+    assert result.exit_code == 2
     assert "at most 100" in result.stderr
     assert harness.gateway.requests == []
     assert harness.api_keys == []
