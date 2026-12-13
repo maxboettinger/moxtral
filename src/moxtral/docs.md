@@ -56,11 +56,12 @@ SDK's `timeout_ms`, and rejecting a negative `retries` (default `DEFAULT_RETRIES
 = 3`). `retries` is echoed into `ocr_request_metadata()`/
 `transcription_request_metadata()` alongside the other saved options.
 
-`sources.py` resolves each raw argument into an `InputSource`: Windows drive
-paths and scheme-less values become local files (validated as readable regular
-files); `http`/`https` values become URLs; other schemes are rejected. It also
-sanitizes the derived filename and decides the OCR variant (`image_url` vs
-`document_url`) from MIME type or URL suffix.
+`sources.py` resolves each raw argument into an `InputSource` for a given
+`Operation`: Windows drive paths and scheme-less values become local files
+(validated as readable, non-empty regular files); `http`/`https` values become
+URLs; empty strings and other schemes are rejected. It also sanitizes the
+derived filename and decides the OCR variant (`image_url` vs `document_url`)
+from MIME type or URL suffix.
 
 `mistral_client.MistralGateway` maps a request to SDK kwargs, opens the client
 per call, and — critically — converts the SDK response into a strict plain-JSON
@@ -77,10 +78,12 @@ HTTP 429/5xx and connection/timeout failures and only add latency: a call that
 never succeeds is never billed.
 
 `formatters.py` deterministically renders `ApiResult` to Markdown (provenance
-header + per-page or per-segment content) and builds the stable JSON envelope
-(`schema_version`, `created_at`, `source`, `request`, `response`, `cli_version`),
-omitting internal/secret-like request keys. `storage.py` writes those bytes
-atomically and collision-safely with UTC-timestamped filenames.
+header + per-page or per-segment content), builds `--json` NDJSON records, and
+builds the stable JSON envelope (`schema_version`, `created_at`, `source`,
+`request`, `response`, `cli_version`), omitting internal/secret-like request
+keys and escaping DEL and C1 control characters in saved JSON. `storage.py`
+writes those bytes atomically and collision-safely with UTC-timestamped
+filenames.
 
 `dedupe.py` gives each request a content-addressed identity: `content_key()`
 hashes a local file's bytes (`sha256:<hex>`) or keys a URL source by its
@@ -103,7 +106,9 @@ Several invariants are enforced structurally across this package:
   Mistral AI). Names that refer to the vendor API rather than the tool itself
   were deliberately left unrenamed: [`mistral_client.py`](mistral_client.py),
   `MistralGateway`, the `MISTRAL_API_KEY` env var, the `mistralai` SDK
-  dependency, and the `mistral-ocr-latest`/`voxtral-mini-latest` model IDs.
+  dependency, and the vendor model IDs (`mistral-ocr-latest`,
+  `voxtral-mini-transcribe-3` as the default transcription model, and
+  `voxtral-mini-latest` for Voxtral 2).
 - **Timezone-aware timestamps**: `ApiResult.__post_init__` rejects naive
   datetimes, and both the service clock and storage clock produce UTC. Filenames
   use `YYYYMMDDTHHMMSS.ffffffZ-<source filename>`.
@@ -114,10 +119,12 @@ Several invariants are enforced structurally across this package:
   through `safe_terminal_text` which both strips ANSI/control sequences
   ([`console.py`](console.py)) and redacts known secrets ([`errors.py`](errors.py)),
   including debug tracebacks.
-- **Config safety**: `config.py` creates directories `0700`, writes the file
-  `0600` through a same-directory temp file + atomic `os.replace`, parses TOML
-  strictly, and preserves unrelated keys on update. The key is still stored as
-  plaintext.
+- **Config safety**: `config.py` creates directories with mode `0700` via
+  `create_private_directories` (shared by `storage.py` and `dedupe.py` so
+  `~/.moxtral` is `0700` from the first write and broader permissions are
+  repaired), writes the file `0600` through a same-directory temp file + atomic
+  `os.replace`, parses TOML strictly, and rejects unknown keys on load. The key
+  is still stored as plaintext.
 - **Atomic, non-clobbering persistence**: `storage.py` writes full content to a
   private temp file (`mkstemp`, `fsync`) in the destination directory, then
   `os.link`s it to each final name; `os.link` fails atomically on `FileExistsError`
@@ -139,5 +146,7 @@ Several invariants are enforced structurally across this package:
   plain `int` everywhere else in the codebase (models, services, CLI); only
   `mistral_client.py` translates it into the SDK's `RetryConfig`/
   `BackoffStrategy`, matching the rule that `mistralai` is imported nowhere else.
+  `cli/ocr.py` and `cli/transcribe.py` import `MistralGateway` lazily inside
+  `create_gateway` so commands that never call the API avoid the SDK import cost.
 
 Created and maintained by Nori.

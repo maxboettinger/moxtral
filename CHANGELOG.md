@@ -4,6 +4,34 @@ All notable changes to this project are documented in this file. The format
 is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- Import the Mistral SDK only when creating a gateway, cutting CLI startup time
+  and memory on commands that do not call the API.
+- Speed up duplicate-index lookups and terminal sanitization on clean text.
+
+### Fixed
+
+- Index saved results before writing to stdout so an early pipe close or
+  interrupt does not cause repeat API billing.
+- Replace unencodable stdout characters instead of crashing on non-UTF-8
+  streams.
+- Create `~/.moxtral`, its result subdirectories, and the duplicate index
+  directory with mode `0700` on first write, and repair broader permissions on
+  `~/.moxtral`.
+- Escape DEL and C1 control characters in saved JSON files.
+- Stop echoing unknown setting names in `config set` and `config unset`, and
+  reject extra arguments on `config unset`.
+- Print a stderr hint when `config set api-key --stdin` reads from a terminal.
+- Fail empty local files before upload and print the source path once in input
+  errors.
+- Allow `--dry-run` with `--no-save` without `--json` or `--stdout`.
+- Print a stderr note when a duplicate skip ignores `--output-dir`.
+- Show root `--debug` before the subcommand in error hints, point HTTP 4xx
+  errors at `--debug`, and clarify command `--help` text and examples.
+
 ## [0.5.0] - 2026-10-26
 
 ### Added

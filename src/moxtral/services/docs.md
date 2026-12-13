@@ -20,15 +20,16 @@ This is the boundary that keeps the dependency direction pointing inward: comman
 depend on services, services depend on a protocol, and only the adapter imports
 the SDK. The CLI constructs a service by calling `OcrService(create_gateway(...))`
 or `TranscriptionService(create_gateway(...))` in [`cli/ocr.py`](../cli/ocr.py)
-and [`cli/transcribe.py`](../cli/transcribe.py).
+and [`cli/transcribe.py`](../cli/transcribe.py); `create_gateway` imports
+`MistralGateway` lazily so commands that never call the API skip the SDK import.
 
 ### Core Implementation
 
 Each service exposes a single `run(request)` method. It calls the gateway to get
 a plain-JSON response mapping, then assembles a `request_metadata` dictionary of
-the effective non-secret options (model, timeout_ms, and operation-specific
-flags) and returns an `ApiResult` stamping `created_at` from an injectable
-`clock` (defaults to `datetime.now(UTC)`). The `request_metadata` keys are what
+the effective non-secret options (`model`, `retries`, `timeout_ms`, and
+operation-specific flags) and returns an `ApiResult` stamping `created_at` from
+an injectable `clock` (defaults to `models.utc_now`). The `request_metadata` keys are what
 later populate the JSON envelope's `request` object; secret/path-like keys are
 stripped downstream in [`formatters.py`](../formatters.py), not here.
 
