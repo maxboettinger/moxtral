@@ -112,9 +112,12 @@ class OutputWriteError(click.ClickException):
     """A standard stream could not be written. Click reports it and exits with 1."""
 
     def show(self, file: IO[str] | None = None) -> None:
-        with suppress(OSError):
-            super().show(file)
+        if file is not None or sys.stderr is not None:
+            with suppress(OSError):
+                super().show(file)
         for stream in (sys.stdout, sys.stderr):
+            if stream is None:  # closed when the process started
+                continue
             try:
                 stream.flush()
             except OSError:
@@ -131,7 +134,9 @@ class TextStream(Protocol):
     def flush(self) -> None: ...
 
 
-def _write(stream: TextStream, name: str, payload: str) -> None:
+def _write(stream: TextStream | None, name: str, payload: str) -> None:
+    if stream is None:  # closed when the process started, so discard like click.echo
+        return
     try:
         stream.write(sanitize_terminal_text(payload))
         stream.flush()
@@ -145,8 +150,8 @@ def _write(stream: TextStream, name: str, payload: str) -> None:
 class ConsoleBundle:
     """Application output streams behind sanitizing write helpers."""
 
-    stdout: TextStream
-    stderr: TextStream
+    stdout: TextStream | None
+    stderr: TextStream | None
 
     def write_stdout(self, payload: str) -> None:
         _write(self.stdout, "stdout", payload)

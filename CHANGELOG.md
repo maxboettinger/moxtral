@@ -29,6 +29,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Strip terminal controls and redact known API keys from `config path` output.
 - Report a failed write of command output to stdout or stderr in one line without a
   traceback, and exit with code 1.
+- Wait at most two seconds for the duplicate index lock instead of hanging
+  while another process holds it.
+- Report a configuration file in an unreadable directory as a configuration
+  error instead of a traceback.
+- Discard output to a stdout or stderr that is closed at start instead of
+  crashing.
 - Print a stderr hint when `config set api-key --stdin` reads from a terminal.
 - Fail empty local files before upload and print the source path once in input
   errors.

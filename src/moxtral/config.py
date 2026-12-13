@@ -77,12 +77,11 @@ class ConfigStore:
         self._environ = os.environ if environ is None else environ
 
     def load(self) -> AppConfig:
-        if not self.path.exists():
-            return AppConfig()
-
         try:
             with self.path.open("rb") as config_file:
                 data = tomllib.load(config_file)
+        except (FileNotFoundError, NotADirectoryError):
+            return AppConfig()
         except (tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
             raise ConfigError(f"Could not parse configuration file {self.path}: {error}") from error
         except OSError as error:

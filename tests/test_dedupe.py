@@ -834,3 +834,29 @@ def test_concurrent_appends_keep_every_line_whole_despite_short_writes(
         for line in index_path.read_text(encoding="utf-8").splitlines()
     ]
     assert sorted(keys) == sorted(f"sha256:{number}" for number in range(40))
+
+
+def test_record_stops_waiting_for_a_held_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fcntl = pytest.importorskip("fcntl")
+    monkeypatch.setattr("moxtral.dedupe._LOCK_TIMEOUT_SECONDS", 0.05, raising=False)
+    index_path = tmp_path / "index.ndjson"
+
+    with index_path.open("ab") as holder, ThreadPoolExecutor(max_workers=1) as pool:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        try:
+            appended = pool.submit(
+                DedupeIndex(index_path).record,
+                operation=Operation.OCR,
+                content_key="sha256:abc123",
+                request_fingerprint="fingerprint-1",
+                source=make_url_source("https://example.test/a.pdf"),
+                model=None,
+                saved=SavedResult(markdown=tmp_path / "a.md", json=None),
+            )
+            appended.result(timeout=1)
+        finally:
+            fcntl.flock(holder, fcntl.LOCK_UN)
+
+    assert index_path.read_bytes().endswith(b"\n")

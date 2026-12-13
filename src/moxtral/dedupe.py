@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import sys
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -28,6 +29,8 @@ from moxtral.models import (
 DEDUPE_INDEX_FILENAME = "index.ndjson"
 
 _CHUNK_BYTES = 1024 * 1024
+_LOCK_TIMEOUT_SECONDS = 2.0
+_LOCK_RETRY_SECONDS = 0.005
 _INDEX_SCHEMA_VERSION = 1
 # timedelta(days=...) overflows past this; clamping keeps huge windows ≈ forever.
 _MAX_WINDOW_DAYS = 999_999_999
@@ -173,14 +176,25 @@ def _resolved_path_text(path: Path | None, secrets: tuple[str, ...]) -> str | No
 
 
 def _lock_until_closed(fd: int) -> None:
-    """Make other moxtral processes wait with their append until `fd` is closed."""
+    """Make other moxtral processes wait with their append until `fd` is closed.
+
+    Gives up after a short wait, so a process that holds the lock cannot hang this run.
+    """
     if sys.platform == "win32":
         return
     import fcntl
 
+    deadline = time.monotonic() + _LOCK_TIMEOUT_SECONDS
     # Some network filesystems cannot lock. An unlocked append is better than none.
     with contextlib.suppress(OSError):
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    return
+                time.sleep(_LOCK_RETRY_SECONDS)
 
 
 def _append_line(fd: int, line: bytes) -> None:

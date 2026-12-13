@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 import pytest
@@ -402,3 +403,22 @@ def test_root_still_reports_unknown_commands() -> None:
 
     assert result.exit_code == 2
     assert "No such command 'confgi'" in result.stderr
+
+
+@pytest.mark.skipif(
+    os.name != "posix" or os.geteuid() == 0, reason="needs a directory that cannot be searched"
+)
+def test_config_in_an_unsearchable_directory_is_a_read_error(tmp_path: Path) -> None:
+    directory = tmp_path / "locked"
+    directory.mkdir()
+    path = directory / "config.toml"
+    directory.chmod(0)
+    try:
+        with pytest.raises(ConfigError, match="Could not read configuration file"):
+            ConfigStore(path).load()
+        result = CliRunner().invoke(cli, ["--config", str(path), "config", "path"])
+    finally:
+        directory.chmod(0o700)
+
+    assert result.exit_code == 0, result.exception
+    assert result.stdout == f"{path}\n"

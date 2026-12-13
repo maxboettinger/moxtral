@@ -139,7 +139,7 @@ Several invariants are enforced structurally across this package:
   (enforced by writing + fsyncing before it's ever linked into a visible name).
 - **Best-effort duplicate index**: `dedupe.py`'s `~/.moxtral/index.ndjson` is
   append-only (`O_APPEND` + `fsync`, mode `0600`, locked during an append on
-  POSIX; a line that was cut off is closed by the next append); a missing file
+  POSIX, waiting at most two seconds for another process; a line that was cut off is closed by the next append); a missing file
   means no duplicates, corrupt or unrecognized lines are ignored on read, and any
   `OSError` on lookup or record degrades to a stderr warning instead of
   failing the run. `--no-save` runs never write to it.

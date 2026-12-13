@@ -8,6 +8,7 @@ import pytest
 
 from moxtral.console import (
     ConsoleBundle,
+    OutputWriteError,
     _strip_terminal_controls,
     create_console_bundle,
     sanitize_terminal_text,
@@ -126,3 +127,15 @@ def test_factory_accepts_stdout_without_reconfigure(monkeypatch: pytest.MonkeyPa
     create_console_bundle().write_stdout("é中")
 
     assert stdout.getvalue() == "é中"
+
+
+def test_a_stream_that_was_closed_at_start_discards_output(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
+
+    consoles = create_console_bundle()
+    consoles.write_stdout("result\n")
+    consoles.write_stderr("progress\n")
+    OutputWriteError("Could not write to stdout.").show()
