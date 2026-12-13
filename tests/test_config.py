@@ -77,10 +77,7 @@ def test_set_creates_private_nested_configuration(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX directory modes")
-def test_set_repairs_existing_default_directory(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("HOME", str(tmp_path))
+def test_set_repairs_existing_default_directory(tmp_path: Path) -> None:
     base = tmp_path / ".moxtral"
     base.mkdir()
     base.chmod(0o755)

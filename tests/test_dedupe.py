@@ -610,9 +610,8 @@ def test_lookup_ignores_the_content_key_in_other_fields(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("existing_default", [False, True])
 def test_record_creates_the_index_file_with_private_permissions(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, existing_default: bool
+    tmp_path: Path, existing_default: bool
 ) -> None:
-    monkeypatch.setenv("HOME", str(tmp_path))
     directory = tmp_path / (".moxtral" if existing_default else "nested")
     if existing_default:
         directory.mkdir()

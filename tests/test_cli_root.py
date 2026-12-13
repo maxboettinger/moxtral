@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -71,7 +70,6 @@ def test_commands_without_api_calls_do_not_load_the_sdk(tmp_path: Path) -> None:
 
     completed = subprocess.run(
         [sys.executable, "-c", _LOADED_MODULES_SCRIPT, json.dumps(commands)],
-        env={**os.environ, "HOME": str(tmp_path), "USERPROFILE": str(tmp_path)},
         capture_output=True,
         text=True,
         check=False,
@@ -86,3 +84,7 @@ def test_commands_without_api_calls_do_not_load_the_sdk(tmp_path: Path) -> None:
 @pytest.mark.parametrize("module", [ocr_cli, transcribe_cli], ids=["ocr", "transcribe"])
 def test_create_gateway_builds_the_sdk_gateway(module: ModuleType) -> None:
     assert isinstance(module.create_gateway("test-key"), MistralGateway)
+
+
+def test_tests_never_see_the_real_home(tmp_path: Path) -> None:
+    assert Path("~/.moxtral").expanduser() == tmp_path / ".moxtral"

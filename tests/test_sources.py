@@ -20,14 +20,9 @@ def test_readable_local_file_is_expanded_and_preserves_path(tmp_path: Path) -> N
     assert source.path == path
 
 
-def test_local_tilde_is_expanded(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
+def test_local_tilde_is_expanded(tmp_path: Path) -> None:
     path = tmp_path / "document.pdf"
     path.write_bytes(b"document")
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("USERPROFILE", str(tmp_path))
 
     source = resolve_source("~/document.pdf", Operation.OCR)
 

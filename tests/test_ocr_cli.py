@@ -876,9 +876,6 @@ def test_denied_chmod_on_new_data_directory_keeps_the_paid_result_and_index(
     harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, use_output_dir: bool
 ) -> None:
     source = make_pdf(tmp_path)
-    home = tmp_path / "home"
-    home.mkdir()
-    monkeypatch.setenv("HOME", str(home))
     monkeypatch.setattr(ocr_cli, "create_result_store", ResultStore)
 
     def deny(path: Path, mode: int) -> None:
@@ -890,6 +887,6 @@ def test_denied_chmod_on_new_data_directory_keeps_the_paid_result_and_index(
     result = harness.invoke(*output, str(source))
 
     assert result.exit_code == 0, result.stderr
-    saved_dir = tmp_path / "out" if use_output_dir else home / ".moxtral" / "ocr"
+    saved_dir = tmp_path / "out" if use_output_dir else tmp_path / ".moxtral" / "ocr"
     assert len(list(saved_dir.glob("*.json"))) == 1
-    assert (home / ".moxtral" / "index.ndjson").read_text(encoding="utf-8").count("\n") == 1
+    assert (tmp_path / ".moxtral" / "index.ndjson").read_text(encoding="utf-8").count("\n") == 1

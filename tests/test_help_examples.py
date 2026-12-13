@@ -22,11 +22,7 @@ def test_help_examples_are_separate_and_valid(
 ) -> None:
     monkeypatch.chdir(tmp_path)
     (tmp_path / source).write_bytes(b"sample")
-    env = {
-        "HOME": str(tmp_path),
-        "USERPROFILE": str(tmp_path),
-        "MISTRAL_API_KEY": "",
-    }
+    env = {"MISTRAL_API_KEY": ""}
     config_path = tmp_path / "config.toml"
     help_result = CliRunner().invoke(cli, [command, "--help"], terminal_width=width, env=env)
     assert help_result.exit_code == 0

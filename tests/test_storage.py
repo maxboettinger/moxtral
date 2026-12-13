@@ -44,10 +44,7 @@ def make_result(
     )
 
 
-def test_default_directories_and_clock_called_once(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_default_directories_and_clock_called_once(tmp_path: Path) -> None:
     calls = 0
 
     def clock() -> datetime:
@@ -55,10 +52,6 @@ def test_default_directories_and_clock_called_once(
         calls += 1
         return fixed_clock()
 
-    def fake_expanduser(self: Path) -> Path:
-        return tmp_path / "home"
-
-    monkeypatch.setattr(Path, "expanduser", fake_expanduser)
     store = ResultStore(clock=clock, version=lambda: "test-version")
 
     ocr_saved = store.save(make_result(), "ocr", OutputFormat.MD)
@@ -68,9 +61,10 @@ def test_default_directories_and_clock_called_once(
         OutputFormat.MD,
     )
 
-    assert ocr_saved.markdown == (tmp_path / "home/ocr/20260702T123456.123456Z-input.pdf.md")
+    base = tmp_path / ".moxtral"
+    assert ocr_saved.markdown == (base / "ocr/20260702T123456.123456Z-input.pdf.md")
     assert transcription_saved.markdown == (
-        tmp_path / "home/transcriptions/20260702T123456.123456Z-input.pdf.md"
+        base / "transcriptions/20260702T123456.123456Z-input.pdf.md"
     )
     assert calls == 2
     if os.name == "posix":
@@ -83,10 +77,7 @@ def test_default_directories_and_clock_called_once(
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX directory modes")
-def test_save_repairs_only_the_default_base(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("HOME", str(tmp_path))
+def test_save_repairs_only_the_default_base(tmp_path: Path) -> None:
     tmp_path.chmod(0o751)
     base = tmp_path / ".moxtral"
     base.mkdir()
@@ -109,7 +100,6 @@ def test_save_repairs_only_the_default_base(
 def test_save_survives_failed_permission_repair(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("HOME", str(tmp_path))
     base = tmp_path / ".moxtral"
     base.mkdir()
     base.chmod(0o755)
