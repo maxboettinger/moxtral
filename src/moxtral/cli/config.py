@@ -58,6 +58,10 @@ def _raise_config_error(
     raise click.ClickException(safe_terminal_text(str(error), secrets)) from error
 
 
+def _stdin_is_terminal() -> bool:
+    return bool(sys.stdin.isatty())
+
+
 @config.command(
     "set",
     context_settings={
@@ -81,7 +85,10 @@ def set_value(context: click.Context, name: str, read_stdin: bool) -> None:
             ctx=context,
         )
 
+    app_context = cast("AppContext", context.obj)
     if read_stdin:
+        if _stdin_is_terminal():
+            app_context.consoles.write_stderr("Reading API key from stdin; finish with Ctrl-D.\n")
         try:
             value = sys.stdin.read().rstrip("\r\n")
         except UnicodeError as error:
@@ -97,7 +104,6 @@ def set_value(context: click.Context, name: str, read_stdin: bool) -> None:
             confirmation_prompt=True,
         )
 
-    app_context = cast("AppContext", context.obj)
     try:
         ConfigStore(app_context.config_path).set(name, value)
     except ConfigError as error:
