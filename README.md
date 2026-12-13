@@ -30,8 +30,8 @@ moxtral transcribe interview.mp3
 
 - **Two capabilities, one tool** — document OCR and speech-to-text behind a
   single `moxtral` command.
-- **Local files or public URLs** — local files are read and sent as base64 data
-  URLs; public HTTP(S) URLs are passed through.
+- **Local files or public URLs** — OCR sends local files as base64 data URLs and
+  transcription uploads them as files; public HTTP(S) URLs are passed through.
 - **Durable results** — every run saves timestamped Markdown and a stable JSON
   envelope you can diff, re-render, or feed to other tools.
 - **Batch-friendly** — pass many sources at once; one failure never discards the
@@ -296,7 +296,7 @@ Exit codes are part of the stable contract:
 | `0` | Every source succeeded or was skipped as a duplicate (or validated under `--dry-run`). |
 | `1` | At least one source failed, including per-source option validation errors such as bad `--pages` or incompatible `--timestamps`. |
 | `2` | Click usage error (bad flag, bad choice, or disallowed flag combination). Writes no NDJSON to stdout. |
-| `3` | Setup failure in `ocr` or `transcribe` (missing API key or unreadable config). `config` subcommands exit `1` on a broken config, and `--dry-run` does not read the config. |
+| `3` | Setup failure in `ocr` or `transcribe` (missing API key or unreadable config). `config` subcommands exit `1` on a broken config. `--dry-run` needs no API key and ignores config errors. |
 
 For LLM agents and other tooling, `moxtral agent` prints a compact usage guide
 and `moxtral agent --schema` prints the JSON Schema for the NDJSON records.

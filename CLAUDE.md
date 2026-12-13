@@ -15,6 +15,10 @@ uv sync                              # install locked runtime + dev deps
 uv run moxtral --help                # run the CLI in-tree
 uv run python scripts/check.py       # run all lint, format, type, test, lock, and build gates
 
+uv run ruff check .                  # lint
+uv run ruff format .                 # apply the formatter
+uv run ty check                      # type check
+
 uv run pytest                        # full test suite
 uv run pytest tests/test_ocr_cli.py::test_name   # a single test
 uv run pytest --cov=moxtral --cov-report=term-missing

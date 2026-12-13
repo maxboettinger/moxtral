@@ -28,8 +28,8 @@ API key resolution: `MISTRAL_API_KEY` environment variable, else
     printf '%s\n' "$KEY" | moxtral config set api-key --stdin
 
 Never pass the key as a CLI argument; the CLI refuses it. All output, including
-`--debug` tracebacks, is redacted. `--dry-run` needs no API key and does not
-read the config file.
+`--debug` tracebacks, is redacted. `--dry-run` needs no API key and ignores
+config errors.
 
 ## Commands
 
