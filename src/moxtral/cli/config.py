@@ -135,18 +135,26 @@ def show(context: AppContext) -> None:
     click.echo(tomli_w.dumps(values), nl=False)
 
 
-@config.command("unset")
+@config.command(
+    "unset",
+    context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
+)
 @click.argument("name", type=_SettingName())
-@click.pass_obj
-def unset(context: AppContext, name: str) -> None:
+@click.pass_context
+def unset(context: click.Context, name: str) -> None:
     """Remove a configuration value."""
+    if context.args:
+        raise click.UsageError(
+            "Do not provide a value when unsetting a configuration key.", ctx=context
+        )
+    app_context = cast("AppContext", context.obj)
     try:
-        removed = ConfigStore(context.config_path).unset(name)
+        removed = ConfigStore(app_context.config_path).unset(name)
     except ConfigError as error:
         _raise_config_error(
-            context,
+            app_context,
             error,
-            secrets=candidate_secrets(context),
+            secrets=candidate_secrets(app_context),
             debug_context=f"unsetting configuration {name}",
         )
 

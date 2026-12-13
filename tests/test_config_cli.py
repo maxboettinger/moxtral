@@ -339,3 +339,13 @@ def test_config_set_stdin_says_it_is_waiting_only_on_a_terminal(
     assert result.exit_code == 0
     assert result.stderr == (_STDIN_HINT if is_terminal else "")
     assert result.stdout == "Configuration updated.\n"
+
+
+@pytest.mark.parametrize("secret", ["sk-live-secret-value", "--sk-secret"])
+def test_config_unset_rejects_extra_secret_without_echoing(tmp_path: Path, secret: str) -> None:
+    path = tmp_path / "config.toml"
+    result = CliRunner().invoke(cli, ["--config", str(path), "config", "unset", "api-key", secret])
+    assert result.exit_code == 2
+    assert secret not in result.stdout
+    assert secret not in result.stderr
+    assert not path.exists()
