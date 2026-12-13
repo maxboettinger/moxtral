@@ -44,7 +44,7 @@ def test_config_set_stdin_and_show_redact_api_key(tmp_path: Path) -> None:
     assert set_result.exit_code == 0
     assert secret not in set_result.output
     assert show_result.exit_code == 0
-    assert show_result.stdout_bytes == b'config_version = 1\napi_key = "********"\n'
+    assert show_result.stdout == 'config_version = 1\napi_key = "********"\n'
     assert secret not in show_result.output
 
 
@@ -187,7 +187,7 @@ def test_config_path_prints_effective_path(tmp_path: Path) -> None:
     )
 
     assert result.exit_code == 0
-    assert result.stdout_bytes == (str(path) + "\n").encode()
+    assert result.stdout == f"{path}\n"
 
 
 def test_config_path_redacts_the_configured_key(tmp_path: Path) -> None:

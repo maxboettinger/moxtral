@@ -114,8 +114,8 @@ def _timed(cmd: list[str], environ: dict[str, str]) -> float:
         proc = subprocess.run(
             cmd,
             stdin=subprocess.DEVNULL,
-            stdout=output,
-            stderr=subprocess.STDOUT,
+            stdout=subprocess.DEVNULL,
+            stderr=output,
             env=environ,
             cwd=ROOT,
             check=False,
@@ -151,8 +151,8 @@ def _peak_rss(env: Env) -> Sample:
             subprocess.Popen(
                 cmd,
                 stdin=subprocess.DEVNULL,
-                stdout=output,
-                stderr=subprocess.STDOUT,
+                stdout=subprocess.DEVNULL,
+                stderr=output,
                 env=environ,
                 cwd=ROOT,
             ) as proc,
