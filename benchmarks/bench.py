@@ -104,27 +104,26 @@ def _clean_environ() -> dict[str, str]:
     return environ
 
 
-def _fail(cmd: list[str], environ: dict[str, str]) -> BenchError:
-    rerun = subprocess.run(cmd, env=environ, cwd=ROOT, capture_output=True, text=True, check=False)
-    return BenchError(
-        f"{shlex.join(cmd)[:300]}\nexit code {rerun.returncode}\n{rerun.stderr.strip()}"
-    )
+def _fail(cmd: list[str], returncode: int, output: str) -> BenchError:
+    return BenchError(f"{shlex.join(cmd)[:300]}\nexit code {returncode}\n{output.strip()}")
 
 
 def _timed(cmd: list[str], environ: dict[str, str]) -> float:
-    start = time.perf_counter()
-    proc = subprocess.run(
-        cmd,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        env=environ,
-        cwd=ROOT,
-        check=False,
-    )
-    elapsed = time.perf_counter() - start
-    if proc.returncode != 0:
-        raise _fail(cmd, environ)
+    with tempfile.TemporaryFile(mode="w+t", encoding="utf-8", errors="replace") as output:
+        start = time.perf_counter()
+        proc = subprocess.run(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=output,
+            stderr=subprocess.STDOUT,
+            env=environ,
+            cwd=ROOT,
+            check=False,
+        )
+        elapsed = time.perf_counter() - start
+        if proc.returncode != 0:
+            output.seek(0)
+            raise _fail(cmd, proc.returncode, output.read())
     return elapsed
 
 
@@ -147,18 +146,22 @@ def _peak_rss(env: Env) -> Sample:
     divisor = 1024 if sys.platform == "darwin" else 1
 
     def sample() -> float:
-        with subprocess.Popen(
-            cmd,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            env=environ,
-            cwd=ROOT,
-        ) as proc:
+        with (
+            tempfile.TemporaryFile(mode="w+t", encoding="utf-8", errors="replace") as output,
+            subprocess.Popen(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=output,
+                stderr=subprocess.STDOUT,
+                env=environ,
+                cwd=ROOT,
+            ) as proc,
+        ):
             _, status, usage = os.wait4(proc.pid, 0)
             proc.returncode = os.waitstatus_to_exitcode(status)
-        if proc.returncode != 0:
-            raise _fail(cmd, environ)
+            if proc.returncode != 0:
+                output.seek(0)
+                raise _fail(cmd, proc.returncode, output.read())
         return usage.ru_maxrss / divisor
 
     return sample
