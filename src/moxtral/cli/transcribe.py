@@ -190,7 +190,7 @@ def transcribe(
             build_request=build_request,
             request_metadata=transcription_request_metadata,
             create_service=lambda api_key: TranscriptionService(create_gateway(api_key)),
-            create_store=lambda: create_result_store(),
+            create_store=create_result_store,
             format_markdown=format_transcription_markdown,
         ),
         OutputOptions(

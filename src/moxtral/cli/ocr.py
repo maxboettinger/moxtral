@@ -221,7 +221,7 @@ def ocr(
             build_request=build_request,
             request_metadata=ocr_request_metadata,
             create_service=lambda api_key: OcrService(create_gateway(api_key)),
-            create_store=lambda: create_result_store(),
+            create_store=create_result_store,
             format_markdown=format_ocr_markdown,
         ),
         OutputOptions(
