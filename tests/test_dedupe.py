@@ -605,10 +605,17 @@ def test_lookup_ignores_the_content_key_in_other_fields(tmp_path: Path) -> None:
     assert match is None
 
 
+@pytest.mark.parametrize("existing_default", [False, True])
 def test_record_creates_the_index_file_with_private_permissions(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, existing_default: bool
 ) -> None:
-    index_path = tmp_path / "nested" / "index.ndjson"
+    monkeypatch.setenv("HOME", str(tmp_path))
+    directory = tmp_path / (".moxtral" if existing_default else "nested")
+    if existing_default:
+        directory.mkdir()
+        if os.name == "posix":
+            directory.chmod(0o755)
+    index_path = directory / "index.ndjson"
     index = DedupeIndex(index_path, clock=FakeClock(datetime(2026, 7, 1, tzinfo=UTC)))
     source_path = tmp_path / "input.pdf"
     source_path.write_bytes(b"payload")
@@ -625,4 +632,5 @@ def test_record_creates_the_index_file_with_private_permissions(
     )
 
     if os.name == "posix":
+        assert index_path.parent.stat().st_mode & 0o777 == 0o700
         assert index_path.stat().st_mode & 0o777 == 0o600

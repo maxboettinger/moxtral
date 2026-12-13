@@ -73,6 +73,61 @@ def test_default_directories_and_clock_called_once(
         tmp_path / "home/transcriptions/20260702T123456.123456Z-input.pdf.md"
     )
     assert calls == 2
+    if os.name == "posix":
+        for directory in (
+            store.base_dir,
+            store.base_dir / "ocr",
+            store.base_dir / "transcriptions",
+        ):
+            assert directory.stat().st_mode & 0o777 == 0o700
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX directory modes")
+def test_save_repairs_only_the_default_base(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    tmp_path.chmod(0o751)
+    base = tmp_path / ".moxtral"
+    base.mkdir()
+    base.chmod(0o755)
+    (base / "ocr").mkdir()
+    shared = tmp_path / "other" / ".moxtral"
+    shared.mkdir(parents=True)
+    shared.chmod(0o775)
+
+    ResultStore().save(make_result(), "ocr", OutputFormat.MD)
+    ResultStore(shared).save(make_result(), "ocr", OutputFormat.MD)
+    ResultStore().save(make_result(), "ocr", OutputFormat.MD, output_dir=shared)
+
+    assert base.stat().st_mode & 0o777 == 0o700
+    assert tmp_path.stat().st_mode & 0o777 == 0o751
+    assert shared.stat().st_mode & 0o777 == 0o775
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX directory modes")
+def test_save_survives_failed_permission_repair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    base = tmp_path / ".moxtral"
+    base.mkdir()
+    base.chmod(0o755)
+    original_chmod = Path.chmod
+    attempts = []
+
+    def deny_repair(path: Path, mode: int) -> None:
+        if path == base:
+            attempts.append(mode)
+            raise PermissionError("cannot change the directory mode")
+        original_chmod(path, mode)
+
+    monkeypatch.setattr(Path, "chmod", deny_repair)
+    saved = ResultStore().save(make_result(), "paid", OutputFormat.BOTH)
+
+    assert attempts == [0o700]
+    assert saved.markdown is not None and saved.markdown.read_text(encoding="utf-8") == "paid"
+    assert saved.json is not None and saved.json.is_file()
 
 
 def test_non_utc_clock_is_normalized_in_filename(tmp_path: Path) -> None:

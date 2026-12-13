@@ -76,6 +76,20 @@ def test_set_creates_private_nested_configuration(tmp_path: Path) -> None:
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX directory modes")
+def test_set_repairs_existing_default_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    base = tmp_path / ".moxtral"
+    base.mkdir()
+    base.chmod(0o755)
+
+    ConfigStore(base / "config.toml").set("api-key", "secret")
+
+    assert stat.S_IMODE(base.stat().st_mode) == 0o700
+
+
 def test_set_preserves_existing_parent_mode_and_repairs_file_mode(
     tmp_path: Path,
 ) -> None:

@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import os
+import stat
 import tempfile
 import tomllib
 from collections.abc import Mapping
+from contextlib import suppress
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Final
@@ -21,7 +23,17 @@ def _set_posix_mode(path: Path, mode: int) -> None:
         path.chmod(mode)
 
 
-def _create_private_directories(path: Path) -> None:
+def create_private_directories(path: Path) -> None:
+    """Create missing directories privately and repair only the default data directory."""
+    if os.name == "posix":
+        base = Path("~/.moxtral").expanduser()
+        if path == base or path.parent == base:
+            # A failed repair must not prevent saving an already paid result.
+            with suppress(OSError):
+                mode = base.lstat().st_mode
+                if stat.S_ISDIR(mode) and mode & 0o077:
+                    _set_posix_mode(base, 0o700)
+
     missing: list[Path] = []
     candidate = path
     while not candidate.exists():
@@ -138,7 +150,7 @@ class ConfigStore:
 
         parent = self.path.parent
         try:
-            _create_private_directories(parent)
+            create_private_directories(parent)
         except OSError as error:
             raise ConfigError(
                 f"Could not prepare configuration directory {parent}: {error}"

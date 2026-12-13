@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import cast
 
+from moxtral.config import create_private_directories
 from moxtral.errors import InputError
 from moxtral.formatters import format_utc_datetime
 from moxtral.models import (
@@ -238,7 +239,10 @@ class DedupeIndex:
             json.dumps(entry, ensure_ascii=True, sort_keys=True, separators=(",", ":")) + "\n"
         ).encode("utf-8")
 
-        self._path.parent.mkdir(parents=True, exist_ok=True)
+        if os.name == "posix":
+            create_private_directories(self._path.parent)
+        else:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(str(self._path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         try:
             os.write(fd, payload)

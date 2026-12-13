@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from moxtral import __version__
+from moxtral.config import create_private_directories
 from moxtral.errors import PersistenceError
 from moxtral.formatters import build_envelope, serialize_json
 from moxtral.models import ApiResult, Operation, OutputFormat, SavedResult, utc_now
@@ -192,7 +193,10 @@ class ResultStore:
             self._base_dir / ("ocr" if result.operation is Operation.OCR else "transcriptions")
         )
         try:
-            destination_dir.mkdir(parents=True, exist_ok=True)
+            if output_dir is None and os.name == "posix":
+                create_private_directories(destination_dir)
+            else:
+                destination_dir.mkdir(parents=True, exist_ok=True)
         except OSError as error:
             raise PersistenceError(
                 f"Could not create result directory '{destination_dir}': {error}."
