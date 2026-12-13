@@ -226,8 +226,13 @@ class DedupeIndex:
         window_days: float,
         require_markdown: bool,
         require_json: bool,
+        accept: Callable[[DedupeMatch], bool] = lambda match: True,
     ) -> DedupeMatch | None:
-        """Return the most recent still-valid entry matching the given identity."""
+        """Return the most recent still-valid entry matching the given identity.
+
+        The last entry that `accept` approves is the one returned. A rejected entry leaves
+        the older ones in play.
+        """
         try:
             # An invalid byte must spoil only its own line. Reading bytes is slower.
             handle = self._path.open("r", encoding="utf-8", errors="surrogateescape")
@@ -255,7 +260,9 @@ class DedupeIndex:
                     continue
                 if now - candidate.saved_at > window:
                     continue
-                if best is None or candidate.saved_at > best.saved_at:
+                if best is not None and candidate.saved_at <= best.saved_at:
+                    continue
+                if accept(candidate):
                     best = candidate
         return best
 

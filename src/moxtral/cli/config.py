@@ -139,7 +139,7 @@ def set_value(context: click.Context, name: str, read_stdin: bool) -> None:
     try:
         ConfigStore(app_context.config_path).set(name, value)
     except ConfigError as error:
-        secrets = extend_secrets(candidate_secrets(app_context), value)
+        secrets = extend_secrets(candidate_secrets(app_context.config_path), value)
         _raise_config_error(
             app_context,
             error,
@@ -160,7 +160,7 @@ def show(context: AppContext) -> None:
         _raise_config_error(
             context,
             error,
-            secrets=candidate_secrets(context),
+            secrets=candidate_secrets(context.config_path),
             debug_context="showing configuration",
         )
 
@@ -186,7 +186,7 @@ def unset(context: click.Context, name: str) -> None:
         _raise_config_error(
             app_context,
             error,
-            secrets=candidate_secrets(app_context),
+            secrets=candidate_secrets(app_context.config_path),
             debug_context=f"unsetting configuration {name}",
         )
 
@@ -200,5 +200,5 @@ def unset(context: click.Context, name: str) -> None:
 @click.pass_obj
 def show_path(context: AppContext) -> None:
     """Print the effective configuration path."""
-    path = safe_terminal_text(str(context.config_path), candidate_secrets(context))
+    path = safe_terminal_text(str(context.config_path), candidate_secrets(context.config_path))
     context.consoles.write_stdout(f"{path}\n")

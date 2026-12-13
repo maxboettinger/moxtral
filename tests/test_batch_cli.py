@@ -509,6 +509,26 @@ def test_dry_run_with_stdout_predicts_the_skip_of_the_real_run(
     assert len(harness.gateway.requests) == (1 if readable else 2)
 
 
+@pytest.mark.parametrize("flags", [(), ("--dry-run",)], ids=["run", "dry-run"])
+def test_unreadable_newest_markdown_falls_back_to_an_older_result(
+    harness: Harness, make_source: SourceFactory, saved_dir: Path, flags: tuple[str, ...]
+) -> None:
+    source = make_source("sample")
+    harness.invoke(str(source))
+    (older,) = saved_dir.glob("*.md")
+    harness.invoke(str(source), "--force")
+    (newest,) = set(saved_dir.glob("*.md")) - {older}
+    newest.write_bytes(b"\xff")
+
+    result = harness.invoke(str(source), "--stdout", *flags)
+
+    assert result.exit_code == 0, result.stderr
+    assert len(harness.gateway.requests) == 2
+    if not flags:
+        assert result.stdout == older.read_text(encoding="utf-8")
+        assert f"Existing: {older.resolve()}\n" in result.stderr
+
+
 @pytest.mark.parametrize("dry_run", [(), ("--dry-run",)])
 def test_empty_source_file_fails_and_later_sources_go_on(
     harness: Harness,

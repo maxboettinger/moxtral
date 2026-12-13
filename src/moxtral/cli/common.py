@@ -11,7 +11,6 @@ import click
 from moxtral.config import ConfigStore
 from moxtral.console import sanitize_terminal_text
 from moxtral.errors import (
-    ConfigError,
     format_debug_exception,
     redact,
     translate_exception,
@@ -78,17 +77,14 @@ def safe_terminal_text(text: str, secrets: tuple[str, ...]) -> str:
     return redact(safe_text, secret_variants)
 
 
-def candidate_secrets(context: CommandContext) -> tuple[str, ...]:
+def candidate_secrets(config_path: Path) -> tuple[str, ...]:
     """Collect potential keys without allowing config errors to mask input errors."""
     secrets: list[str] = []
     environment_key = os.environ.get("MISTRAL_API_KEY")
     if environment_key is not None and environment_key.strip():
         secrets.append(environment_key)
 
-    try:
-        configured_key = ConfigStore(context.config_path, environ={}).load().api_key
-    except ConfigError:
-        configured_key = None
+    configured_key = ConfigStore(config_path).stored_api_key()
     if configured_key is not None:
         secrets.append(configured_key)
     return tuple(dict.fromkeys(secrets))

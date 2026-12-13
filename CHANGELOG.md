@@ -45,6 +45,11 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   errors at `--debug`, and clarify command `--help` text and examples.
 - Check that the result directory takes files before the API call, so a dangling
   `--output-dir` symlink or a read-only directory no longer loses a paid result.
+- Redact known API keys and strip terminal controls in usage errors.
+- Redact the stored API key even when another field of the configuration file is
+  invalid.
+- Use an older saved result under `--stdout` when the newest Markdown file cannot
+  be read, instead of calling the API again.
 - Keep known API keys out of the duplicate index. A key in a source URL or
   model name is redacted, and such a URL is matched by its hash.
   A result saved to a path that contains a key is not indexed, and a warning

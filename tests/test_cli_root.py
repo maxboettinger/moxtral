@@ -14,6 +14,7 @@ import moxtral.cli.ocr as ocr_cli
 import moxtral.cli.transcribe as transcribe_cli
 from moxtral import __version__
 from moxtral.cli.main import cli
+from moxtral.config import ConfigStore
 from moxtral.mistral_client import MistralGateway
 
 # Runs each command line from argv in this interpreter, then reports the loaded modules.
@@ -130,6 +131,49 @@ def test_stderr_write_failure_is_quiet_when_stderr_is_unavailable(
     assert isinstance(result.exception, SystemExit)
     assert result.exit_code == 1
     assert result.stderr == ""
+
+
+@pytest.mark.parametrize("key_source", ["environment", "config"])
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["ocr", "--output-dir", "{path}", "a.pdf"],
+        ["transcribe", "--output-dir", "{path}", "a.mp3"],
+        ["ocr", "--format", "{key}", "a.pdf"],
+        ["ocr", "--{key}", "a.pdf"],
+        ["{key}"],
+    ],
+)
+def test_usage_errors_never_print_a_known_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key_source: str, arguments: list[str]
+) -> None:
+    key = "known-secret"
+    if key_source == "environment":
+        monkeypatch.setenv("MISTRAL_API_KEY", key)
+    else:
+        ConfigStore(tmp_path / ".moxtral" / "config.toml").set("api-key", key)
+    path = tmp_path / key
+    path.touch()
+
+    result = CliRunner().invoke(cli, [value.format(path=path, key=key) for value in arguments])
+
+    assert result.exit_code == 2
+    assert result.stderr.startswith("Usage: ")
+    assert "[REDACTED]" in result.stderr
+    assert key not in result.stderr
+
+
+def test_root_option_error_never_prints_a_known_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MISTRAL_API_KEY", "known-secret")
+    directory = tmp_path / "known-secret"
+    directory.mkdir()
+
+    result = CliRunner().invoke(cli, ["--config", str(directory), "config", "path"])
+
+    assert result.exit_code == 2
+    assert "known-secret" not in result.stderr
 
 
 def test_non_output_enospc_is_not_intercepted(monkeypatch: pytest.MonkeyPatch) -> None:

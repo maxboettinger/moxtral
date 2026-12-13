@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Generator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -7,12 +9,15 @@ import click
 
 from moxtral import __version__
 from moxtral.cli.agent import agent
+from moxtral.cli.common import candidate_secrets, safe_terminal_text
 from moxtral.cli.config import config
 from moxtral.cli.ocr import ocr
 from moxtral.cli.transcribe import transcribe
 from moxtral.console import ConsoleBundle, create_console_bundle
 
-DEFAULT_CONFIG_PATH = Path("~/.moxtral/config.toml").expanduser()
+
+def default_config_path() -> Path:
+    return Path("~/.moxtral/config.toml").expanduser()
 
 
 @dataclass(frozen=True, slots=True)
@@ -22,7 +27,43 @@ class AppContext:
     consoles: ConsoleBundle
 
 
+class _RootGroup(click.Group):
+    """Keeps known keys and terminal controls out of every usage error.
+
+    Click quotes rejected values in its messages, and a value may contain the API key.
+    """
+
+    @contextmanager
+    def _safe_usage_errors(self) -> Generator[None]:
+        try:
+            yield
+        except click.UsageError as error:
+            root = None if error.ctx is None else error.ctx.find_root()
+            chosen_path = None if root is None else root.params.get("config_path")
+            config_path = chosen_path or default_config_path()
+            message = error.format_message()
+            safe_message = safe_terminal_text(message, candidate_secrets(config_path))
+            if safe_message == message:
+                raise
+            raise click.UsageError(safe_message, error.ctx) from None
+
+    def make_context(
+        self,
+        info_name: str | None,
+        args: list[str],
+        parent: click.Context | None = None,
+        **extra: object,
+    ) -> click.Context:
+        with self._safe_usage_errors():
+            return super().make_context(info_name, args, parent, **extra)
+
+    def invoke(self, ctx: click.Context) -> object:
+        with self._safe_usage_errors():
+            return super().invoke(ctx)
+
+
 @click.group(
+    cls=_RootGroup,
     context_settings={"help_option_names": ["-h", "--help"]},
     epilog=(
         "Run 'moxtral agent' for agent-oriented usage docs and "
@@ -35,7 +76,7 @@ class AppContext:
     "--config",
     "config_path",
     type=click.Path(path_type=Path, dir_okay=False),
-    default=DEFAULT_CONFIG_PATH,
+    default=default_config_path,
     show_default="~/.moxtral/config.toml",
     help="Path to the configuration file.",
 )

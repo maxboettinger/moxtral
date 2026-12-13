@@ -289,7 +289,7 @@ class _BatchRun(Generic[RequestT]):
         if self._runtime is not None:
             return self._runtime.secrets
         if self._potential_secrets is None:
-            self._potential_secrets = candidate_secrets(self._context)
+            self._potential_secrets = candidate_secrets(self._context.config_path)
         return self._potential_secrets
 
     def _store(self) -> ResultStore:
@@ -363,6 +363,19 @@ class _BatchRun(Generic[RequestT]):
     def _find_duplicate(self, *, key: str, fingerprint: str) -> _Duplicate | None:
         """Return the saved result that lets this run skip the source, if there is one."""
         require_markdown, require_json = self._required_formats()
+        markdown: str | None = None
+
+        def can_replace_request(match: DedupeMatch) -> bool:
+            nonlocal markdown
+            if not self._options.write_markdown_stdout:
+                return True
+            # Without readable Markdown there is nothing to write to stdout.
+            text = None if match.markdown is None else self._read_existing_markdown(match.markdown)
+            if text is None:
+                return False
+            markdown = text
+            return True
+
         try:
             match = self._index().lookup(
                 operation=self._plan.operation,
@@ -371,6 +384,7 @@ class _BatchRun(Generic[RequestT]):
                 window_days=self._dedupe.window_days,
                 require_markdown=require_markdown,
                 require_json=require_json,
+                accept=can_replace_request,
             )
         except OSError as error:
             if not self._options.quiet:
@@ -381,13 +395,7 @@ class _BatchRun(Generic[RequestT]):
                     )
                 )
             return None
-        if match is None:
-            return None
-        if not self._options.write_markdown_stdout:
-            return _Duplicate(match, None)
-        markdown = None if match.markdown is None else self._read_existing_markdown(match.markdown)
-        # Without readable Markdown there is nothing to write to stdout, so process the source.
-        return None if markdown is None else _Duplicate(match, markdown)
+        return None if match is None else _Duplicate(match, markdown)
 
     def _read_existing_markdown(self, path: Path) -> str | None:
         try:

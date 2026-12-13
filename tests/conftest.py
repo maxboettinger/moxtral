@@ -111,8 +111,6 @@ def isolated_home(
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.delenv("MISTRAL_API_KEY", raising=False)
-    config_option = next(parameter for parameter in cli.params if parameter.name == "config_path")
-    monkeypatch.setattr(config_option, "default", home / ".moxtral" / "config.toml")
 
 
 @pytest.fixture

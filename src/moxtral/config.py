@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from contextlib import suppress
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 import tomli_w
 
@@ -76,17 +76,27 @@ class ConfigStore:
         self.path = path
         self._environ = os.environ if environ is None else environ
 
-    def load(self) -> AppConfig:
+    def _read(self) -> dict[str, Any]:
         try:
             with self.path.open("rb") as config_file:
-                data = tomllib.load(config_file)
+                return tomllib.load(config_file)
         except (FileNotFoundError, NotADirectoryError):
-            return AppConfig()
+            return {}
         except (tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
             raise ConfigError(f"Could not parse configuration file {self.path}: {error}") from error
         except OSError as error:
             raise ConfigError(f"Could not read configuration file {self.path}: {error}") from error
 
+    def stored_api_key(self) -> str | None:
+        """Return the stored key for redaction, even if the rest of the file is invalid."""
+        try:
+            api_key = self._read().get("api_key")
+        except ConfigError:
+            return None
+        return api_key if isinstance(api_key, str) and api_key.strip() else None
+
+    def load(self) -> AppConfig:
+        data = self._read()
         unknown_keys = data.keys() - _SUPPORTED_KEYS
         if unknown_keys:
             names = ", ".join(sorted(unknown_keys))
