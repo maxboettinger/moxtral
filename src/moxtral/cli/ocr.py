@@ -8,7 +8,6 @@ import click
 from moxtral.cli.common import nonnegative_integer
 from moxtral.cli.runner import BatchPlan, batch_options, build_batch_options, run_batch
 from moxtral.formatters import format_ocr_markdown
-from moxtral.mistral_client import MistralGateway
 from moxtral.models import (
     Confidence,
     OcrRequest,
@@ -27,6 +26,9 @@ if TYPE_CHECKING:
 
 # Tests and benchmarks patch these two factories.
 def create_gateway(api_key: str) -> OcrGateway:
+    # The SDK import is slow. Commands that never call the API must not pay for it.
+    from moxtral.mistral_client import MistralGateway
+
     return MistralGateway(api_key)
 
 
