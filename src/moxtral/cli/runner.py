@@ -112,6 +112,20 @@ class _Runtime(Generic[RequestT]):
     service: BatchService[RequestT]
 
 
+def _redact_optional(value: object | None, secrets: tuple[str, ...]) -> str | None:
+    return None if value is None else redact(str(value), secrets)
+
+
+def _existing_result(match: DedupeMatch, secrets: tuple[str, ...]) -> dict[str, JSONValue]:
+    """Build the redacted saved-result payload for a duplicate match."""
+    return build_existing_result(
+        saved_at=match.saved_at,
+        markdown=_redact_optional(match.markdown, secrets),
+        json_path=_redact_optional(match.json, secrets),
+        model=_redact_optional(match.model, secrets),
+    )
+
+
 def _validate_output_options(options: OutputOptions) -> None:
     if options.write_json_stdout and options.write_markdown_stdout:
         raise click.UsageError("--json cannot be combined with --stdout.")
@@ -251,8 +265,8 @@ class _BatchRun(Generic[RequestT]):
         existing_markdown: str | None,
         secrets: tuple[str, ...],
     ) -> None:
-        saved_at_text = format_utc_datetime(match.saved_at)
         if not self._options.quiet:
+            saved_at_text = format_utc_datetime(match.saved_at)
             line = (
                 f"Skipping duplicate: {source_value} "
                 f"(existing result from {saved_at_text}; use --force to reprocess).\n"
@@ -271,16 +285,7 @@ class _BatchRun(Generic[RequestT]):
             self._emit_record(
                 build_skipped_record(
                     source=redact(source_value, secrets),
-                    existing=build_existing_result(
-                        saved_at=match.saved_at,
-                        markdown=(
-                            None if match.markdown is None else redact(str(match.markdown), secrets)
-                        ),
-                        json_path=(
-                            None if match.json is None else redact(str(match.json), secrets)
-                        ),
-                        model=(None if match.model is None else redact(match.model, secrets)),
-                    ),
+                    existing=_existing_result(match, secrets),
                 )
             )
 
@@ -299,27 +304,16 @@ class _BatchRun(Generic[RequestT]):
             match = self._find_duplicate(key=key, fingerprint=fingerprint)
 
         if match is not None:
-            saved_at_text = format_utc_datetime(match.saved_at)
             if self._options.write_json_stdout:
                 self._emit_record(
                     build_dry_run_record(
                         source=redact(source_value, secrets),
                         request_metadata=metadata,
-                        duplicate=build_existing_result(
-                            saved_at=match.saved_at,
-                            markdown=(
-                                None
-                                if match.markdown is None
-                                else redact(str(match.markdown), secrets)
-                            ),
-                            json_path=(
-                                None if match.json is None else redact(str(match.json), secrets)
-                            ),
-                            model=(None if match.model is None else redact(match.model, secrets)),
-                        ),
+                        duplicate=_existing_result(match, secrets),
                     )
                 )
             elif not self._options.quiet:
+                saved_at_text = format_utc_datetime(match.saved_at)
                 line = (
                     f"Would skip (duplicate): {source_value} "
                     f"(existing result from {saved_at_text}).\n"
