@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -107,8 +108,10 @@ def test_content_key_falls_back_to_the_value_path_when_path_is_unset(
 
 def test_content_key_raises_input_error_for_an_unreadable_file(tmp_path: Path) -> None:
     missing = tmp_path / "missing.pdf"
-    with pytest.raises(InputError, match="could not be hashed"):
+    with pytest.raises(InputError, match="could not be hashed") as error:
         content_key(make_file_source(missing))
+
+    assert str(error.value) == f"source could not be hashed: {os.strerror(errno.ENOENT)}"
 
 
 # --- request_fingerprint -----------------------------------------------------

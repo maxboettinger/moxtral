@@ -35,6 +35,11 @@ class PersistenceError(MoxtralError):
     """Raised when a result cannot be serialized or saved safely."""
 
 
+def error_cause(error: Exception) -> object:
+    """Return the cause of an error without the path that str() of an OSError repeats."""
+    return (isinstance(error, OSError) and error.strerror) or error
+
+
 def _safe_attribute(value: object, name: str) -> object | None:
     try:
         return getattr(value, name, None)

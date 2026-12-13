@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import cast
 
 from moxtral.config import create_private_directories
-from moxtral.errors import InputError
+from moxtral.errors import InputError, error_cause
 from moxtral.formatters import format_utc_datetime
 from moxtral.models import (
     InputSource,
@@ -55,7 +55,7 @@ def content_key(source: InputSource) -> str:
                     break
                 digest.update(chunk)
     except OSError as error:
-        raise InputError(f"source could not be hashed: {path}: {error}") from error
+        raise InputError(f"source could not be hashed: {error_cause(error)}") from error
     return f"sha256:{digest.hexdigest()}"
 
 

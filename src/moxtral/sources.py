@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 from urllib.parse import SplitResult, unquote, urlsplit
 
-from moxtral.errors import InputError
+from moxtral.errors import InputError, error_cause
 from moxtral.models import InputSource, OcrSourceKind, Operation, SourceKind
 
 _WINDOWS_DRIVE_PATH = re.compile(r"^[A-Za-z]:[\\/]")
@@ -105,9 +105,7 @@ def _resolve_local(value: str, purpose: Operation) -> InputSource:
     except InputError:
         raise
     except (OSError, RuntimeError) as error:
-        # str() of an OSError repeats the path, which the caller already reports.
-        cause = (isinstance(error, OSError) and error.strerror) or error
-        raise InputError(f"source path could not be read: {cause}") from error
+        raise InputError(f"source path could not be read: {error_cause(error)}") from error
 
     filename = _sanitize_filename(path.name, "local-file")
     return InputSource(
