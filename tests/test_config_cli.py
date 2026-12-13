@@ -1,4 +1,5 @@
 import os
+from io import BytesIO
 from pathlib import Path
 
 import pytest
@@ -10,9 +11,12 @@ from moxtral.config import ConfigStore
 from moxtral.errors import ConfigError
 
 
-def test_config_set_prompts_for_hidden_confirmed_api_key(tmp_path: Path) -> None:
+def test_config_set_prompts_for_hidden_confirmed_api_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     path = tmp_path / "config.toml"
     secret = "prompt-secret"
+    monkeypatch.setattr(config_cli, "_stdin_is_terminal", lambda: True)
 
     result = CliRunner().invoke(
         cli,
@@ -24,6 +28,46 @@ def test_config_set_prompts_for_hidden_confirmed_api_key(tmp_path: Path) -> None
     assert "API key" in result.output
     assert secret not in result.output
     assert ConfigStore(path).load().api_key == secret
+
+
+class _InterruptedInput(BytesIO):
+    def read1(self, size: int | None = -1, /) -> bytes:
+        raise KeyboardInterrupt
+
+
+@pytest.mark.parametrize(
+    ("interrupted", "exit_code"), [(True, 130), (False, 1)], ids=["ctrl-c", "ctrl-d"]
+)
+def test_config_set_prompt_abort(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, interrupted: bool, exit_code: int
+) -> None:
+    path = tmp_path / "config.toml"
+    monkeypatch.setattr(config_cli, "_stdin_is_terminal", lambda: True)
+
+    result = CliRunner().invoke(
+        cli,
+        ["--config", str(path), "config", "set", "api-key"],
+        input=_InterruptedInput() if interrupted else "",
+    )
+
+    assert result.exit_code == exit_code
+    assert result.stderr == "Aborted!\n"
+    assert not path.exists()
+
+
+def test_config_set_prompt_rejects_blank_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "config.toml"
+    monkeypatch.setattr(config_cli, "_stdin_is_terminal", lambda: True)
+
+    result = CliRunner().invoke(
+        cli, ["--config", str(path), "config", "set", "api-key"], input="   \n   \n"
+    )
+
+    assert result.exit_code == 1
+    assert result.stderr == "Error: api-key must not be blank.\n"
+    assert not path.exists()
 
 
 def test_config_set_stdin_and_show_redact_api_key(tmp_path: Path) -> None:
@@ -210,18 +254,25 @@ def test_config_path_strips_terminal_controls(tmp_path: Path) -> None:
     assert result.stdout == f"{tmp_path / 'custom.toml'}\n"
 
 
-def test_config_errors_are_clean_click_errors(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "arguments",
+    [["set", "api-key", "--stdin"], ["show"], ["unset", "api-key"]],
+    ids=["set", "show", "unset"],
+)
+def test_config_errors_are_clean_click_errors(tmp_path: Path, arguments: list[str]) -> None:
     path = tmp_path / "config.toml"
     path.write_text("not = [valid", encoding="utf-8")
 
     result = CliRunner().invoke(
         cli,
-        ["--config", str(path), "config", "show"],
+        ["--config", str(path), "config", *arguments],
+        input="test-key\n",
     )
 
-    assert result.exit_code != 0
-    assert "Error: Could not parse" in result.output
-    assert "Traceback" not in result.output
+    assert result.exit_code == 3
+    assert result.stdout == ""
+    assert result.stderr.startswith("Error: Could not parse")
+    assert "Traceback" not in result.stderr
 
 
 def test_config_show_malformed_file_has_redacted_debug_traceback_only_in_debug(
@@ -243,8 +294,8 @@ def test_config_show_malformed_file_has_redacted_debug_traceback_only_in_debug(
         env={"MISTRAL_API_KEY": secret},
     )
 
-    assert normal.exit_code != 0
-    assert debug.exit_code != 0
+    assert normal.exit_code == 3
+    assert debug.exit_code == 3
     assert "Traceback" not in normal.output
     assert "Traceback (most recent call last)" in debug.output
     assert "moxtral.errors.ConfigError" in debug.output
@@ -282,7 +333,7 @@ def test_config_set_write_failure_debug_redacts_entered_key(
         env={"MISTRAL_API_KEY": ""},
     )
 
-    assert result.exit_code != 0
+    assert result.exit_code == 3
     assert "Traceback (most recent call last)" in result.output
     assert "moxtral.errors.ConfigError" in result.output
     assert "Context: setting configuration api-key" in result.output
@@ -299,7 +350,7 @@ def test_config_show_invalid_utf8_is_a_clean_click_error(tmp_path: Path) -> None
         ["--config", str(path), "config", "show"],
     )
 
-    assert result.exit_code != 0
+    assert result.exit_code == 3
     assert "Error: Could not parse" in result.output
     assert "Traceback" not in result.output
     assert not isinstance(result.exception, UnicodeDecodeError)
@@ -416,9 +467,13 @@ def test_config_in_an_unsearchable_directory_is_a_read_error(tmp_path: Path) -> 
     try:
         with pytest.raises(ConfigError, match="Could not read configuration file"):
             ConfigStore(path).load()
-        result = CliRunner().invoke(cli, ["--config", str(path), "config", "path"])
+        runner = CliRunner()
+        result = runner.invoke(cli, ["--config", str(path), "config", "path"])
+        show_result = runner.invoke(cli, ["--config", str(path), "config", "show"])
     finally:
         directory.chmod(0o700)
 
     assert result.exit_code == 0, result.exception
     assert result.stdout == f"{path}\n"
+    assert show_result.exit_code == 3
+    assert "Error: Could not read configuration file" in show_result.stderr

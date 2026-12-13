@@ -198,6 +198,7 @@ def test_exit_code_constants_are_stable() -> None:
     assert errors_module.EXIT_FAILURE == 1
     assert errors_module.EXIT_USAGE == 2
     assert errors_module.EXIT_SETUP == 3
+    assert errors_module.EXIT_INTERRUPTED == 130
 
 
 @pytest.mark.parametrize(

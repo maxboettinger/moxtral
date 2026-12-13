@@ -14,6 +14,7 @@ from moxtral.cli.config import config
 from moxtral.cli.ocr import ocr
 from moxtral.cli.transcribe import transcribe
 from moxtral.console import ConsoleBundle, create_console_bundle
+from moxtral.errors import EXIT_INTERRUPTED
 
 
 def default_config_path() -> Path:
@@ -34,9 +35,16 @@ class _RootGroup(click.Group):
     """
 
     @contextmanager
-    def _safe_usage_errors(self) -> Generator[None]:
+    def _handle_cli_errors(self) -> Generator[None]:
         try:
             yield
+        except (KeyboardInterrupt, click.Abort) as error:
+            # Click's hidden prompt suppresses the traceback but keeps the original exception.
+            original = error.__context__ if isinstance(error, click.Abort) else error
+            if isinstance(original, KeyboardInterrupt):
+                click.echo("Aborted!", err=True)
+                raise click.exceptions.Exit(EXIT_INTERRUPTED) from None
+            raise
         except click.UsageError as error:
             root = None if error.ctx is None else error.ctx.find_root()
             chosen_path = None if root is None else root.params.get("config_path")
@@ -54,11 +62,11 @@ class _RootGroup(click.Group):
         parent: click.Context | None = None,
         **extra: object,
     ) -> click.Context:
-        with self._safe_usage_errors():
+        with self._handle_cli_errors():
             return super().make_context(info_name, args, parent, **extra)
 
     def invoke(self, ctx: click.Context) -> object:
-        with self._safe_usage_errors():
+        with self._handle_cli_errors():
             return super().invoke(ctx)
 
 

@@ -6,6 +6,7 @@ from collections.abc import Iterable
 EXIT_FAILURE = 1
 EXIT_USAGE = 2
 EXIT_SETUP = 3
+EXIT_INTERRUPTED = 130
 
 # Appended where the status alone names no cause. The response itself stays behind --debug.
 _DEBUG_RESPONSE_HINT = "Run 'moxtral --debug <command> ...' to see the API response."

@@ -9,6 +9,7 @@ from types import ModuleType
 
 import pytest
 from click.testing import CliRunner, _NamedTextIOWrapper
+from conftest import Harness, make_pdf
 
 import moxtral.cli.ocr as ocr_cli
 import moxtral.cli.transcribe as transcribe_cli
@@ -95,6 +96,18 @@ def test_tests_never_see_the_real_home(tmp_path: Path) -> None:
 
     assert result.exit_code == 0
     assert result.stdout == f"{tmp_path / '.moxtral' / 'config.toml'}\n"
+
+
+@pytest.mark.parametrize("operation", ["ocr"])
+def test_batch_keyboard_interrupt_exits_130(harness: Harness, tmp_path: Path) -> None:
+    source = make_pdf(tmp_path, "sample.pdf")
+    harness.gateway.failures[str(source)] = KeyboardInterrupt()
+
+    result = harness.invoke(str(source))
+
+    assert result.exit_code == 130
+    assert result.stdout == ""
+    assert result.stderr.splitlines()[-1] == "Aborted!"
 
 
 @pytest.mark.parametrize("arguments", [["agent", "--schema"], ["config", "path"]])

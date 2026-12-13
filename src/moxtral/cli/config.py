@@ -14,7 +14,7 @@ from moxtral.cli.common import (
     write_debug_exception,
 )
 from moxtral.config import ConfigStore
-from moxtral.errors import ConfigError
+from moxtral.errors import EXIT_SETUP, ConfigError
 
 if TYPE_CHECKING:
     from moxtral.cli.main import AppContext
@@ -70,6 +70,10 @@ class _SettingName(click.Choice[str]):
         return str(value)
 
 
+class _ConfigSetupError(click.ClickException):
+    exit_code = EXIT_SETUP
+
+
 def _raise_config_error(
     context: AppContext,
     error: ConfigError,
@@ -84,7 +88,7 @@ def _raise_config_error(
             secrets=secrets,
             debug_context=debug_context,
         )
-    raise click.ClickException(safe_terminal_text(str(error), secrets)) from error
+    raise _ConfigSetupError(safe_terminal_text(str(error), secrets)) from error
 
 
 def _stdin_is_terminal() -> bool:
@@ -135,6 +139,9 @@ def set_value(context: click.Context, name: str, read_stdin: bool) -> None:
             hide_input=True,
             confirmation_prompt=True,
         )
+
+    if not value.strip():
+        raise click.ClickException(f"{name} must not be blank.")
 
     try:
         ConfigStore(app_context.config_path).set(name, value)
