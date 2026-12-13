@@ -18,7 +18,6 @@ from moxtral.cli.common import (
     safe_terminal_text,
 )
 from moxtral.config import ConfigStore
-from moxtral.console import OutputWriteError
 from moxtral.dedupe import (
     DEDUPE_INDEX_FILENAME,
     DedupeIndex,
@@ -486,14 +485,12 @@ class _BatchRun(Generic[RequestT]):
             if not skip_dedupe_entirely:
                 key = content_key(request.source, secrets)
                 fingerprint = request_fingerprint(metadata)
-                if not self._dedupe.force:
-                    duplicate = self._find_duplicate(key=key, fingerprint=fingerprint)
-        except OutputWriteError:
-            raise
         except Exception as error:
             self._report_failure(error, source_value)
             self._failures += 1
             return
+        if key is not None and fingerprint is not None and not self._dedupe.force:
+            duplicate = self._find_duplicate(key=key, fingerprint=fingerprint)
 
         if duplicate is not None:
             self._emit_duplicate_skip(source_value, duplicate, secrets)
@@ -505,9 +502,9 @@ class _BatchRun(Generic[RequestT]):
         runtime = self._runtime
         secrets = runtime.secrets
         safe_source_value = safe_terminal_text(source_value, secrets)
+        if not self._options.quiet:
+            self._context.consoles.write_stderr(f"Processing: {safe_source_value}\n")
         try:
-            if not self._options.quiet:
-                self._context.consoles.write_stderr(f"Processing: {safe_source_value}\n")
             result = runtime.service.run(request)
             safe_result = redact_result(result, secrets)
             markdown = safe_terminal_text(
@@ -523,8 +520,6 @@ class _BatchRun(Generic[RequestT]):
                     self._options.output_format,
                     output_dir=self._options.output_dir,
                 )
-        except OutputWriteError:
-            raise
         except Exception as error:
             self._report_failure(error, source_value)
             self._failures += 1

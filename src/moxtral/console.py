@@ -1,9 +1,14 @@
 from __future__ import annotations
 
+import errno
+import os
 import re
 import sys
+from contextlib import suppress
 from dataclasses import dataclass
-from typing import Protocol
+from typing import IO, Protocol
+
+import click
 
 _ESC = "\x1b"
 _BEL = "\x07"
@@ -103,12 +108,19 @@ def sanitize_terminal_text(text: str) -> str:
     return _strip_terminal_controls(text)
 
 
-class OutputWriteError(Exception):
-    """An I/O error raised by a command output stream."""
+class OutputWriteError(click.ClickException):
+    """A standard stream could not be written. Click reports it and exits with 1."""
 
-    def __init__(self, stream: str, error: OSError) -> None:
-        super().__init__(f"Could not write to {stream}.")
-        self.error = error
+    def show(self, file: IO[str] | None = None) -> None:
+        with suppress(OSError):
+            super().show(file)
+        for stream in (sys.stdout, sys.stderr):
+            try:
+                stream.flush()
+            except OSError:
+                # The flush at interpreter exit would fail too and change the exit code.
+                with suppress(OSError):  # the stream may have no file descriptor
+                    os.dup2(os.open(os.devnull, os.O_WRONLY), stream.fileno())
 
 
 class TextStream(Protocol):
@@ -119,6 +131,16 @@ class TextStream(Protocol):
     def flush(self) -> None: ...
 
 
+def _write(stream: TextStream, name: str, payload: str) -> None:
+    try:
+        stream.write(sanitize_terminal_text(payload))
+        stream.flush()
+    except OSError as error:
+        if error.errno == errno.EPIPE:
+            raise  # click exits quietly when the reader is gone
+        raise OutputWriteError(f"Could not write to {name}.") from error
+
+
 @dataclass(frozen=True, slots=True)
 class ConsoleBundle:
     """Application output streams behind sanitizing write helpers."""
@@ -127,12 +149,10 @@ class ConsoleBundle:
     stderr: TextStream
 
     def write_stdout(self, payload: str) -> None:
-        self.stdout.write(sanitize_terminal_text(payload))
-        self.stdout.flush()
+        _write(self.stdout, "stdout", payload)
 
     def write_stderr(self, payload: str) -> None:
-        self.stderr.write(sanitize_terminal_text(payload))
-        self.stderr.flush()
+        _write(self.stderr, "stderr", payload)
 
 
 def create_console_bundle() -> ConsoleBundle:

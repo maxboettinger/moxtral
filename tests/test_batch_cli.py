@@ -522,3 +522,29 @@ def test_full_output_stream_preserves_saved_result_and_index(
     assert retried.exit_code == 0
     assert "Skipping duplicate:" in retried.stderr
     assert len(harness.gateway.requests) == 1
+
+
+@pytest.mark.parametrize("prefix", ["Processing:", "Warning: duplicate check unavailable"])
+def test_failed_progress_output_is_not_a_source_failure(
+    harness: Harness,
+    make_source: SourceFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    prefix: str,
+) -> None:
+    source = make_source("sample")
+    (harness.output_root / "index.ndjson").mkdir(parents=True)
+    write = _NamedTextIOWrapper.write
+
+    def fail_write(output: _NamedTextIOWrapper, text: str) -> int:
+        if text.startswith(prefix):
+            raise OSError(errno.ENOSPC, "fake full disk")
+        return write(output, text)
+
+    monkeypatch.setattr(_NamedTextIOWrapper, "write", fail_write)
+    result = harness.invoke(str(source), "--json")
+
+    assert result.exit_code == 1
+    assert result.stdout == ""
+    assert result.stderr.endswith("Error: Could not write to stderr.\n")
+    assert f"{source}: " not in result.stderr
+    assert harness.gateway.requests == []

@@ -27,7 +27,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   reject extra arguments on `config unset`.
 - Keep unknown subcommands and extra arguments out of configuration errors.
 - Strip terminal controls and redact known API keys from `config path` output.
-- Report a full stdout or stderr stream without a traceback unless `--debug` is set.
+- Report a failed write of command output to stdout or stderr in one line without a
+  traceback, and exit with code 1.
 - Print a stderr hint when `config set api-key --stdin` reads from a terminal.
 - Fail empty local files before upload and print the source path once in input
   errors.

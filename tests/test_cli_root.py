@@ -19,7 +19,7 @@ from moxtral.mistral_client import MistralGateway
 # Runs each command line from argv in this interpreter, then reports the loaded modules.
 _LOADED_MODULES_SCRIPT = """
 import json, sys
-from click.testing import CliRunner, _NamedTextIOWrapper
+from click.testing import CliRunner
 from moxtral.cli.main import cli
 
 for arguments in json.loads(sys.argv[1]):
@@ -132,25 +132,6 @@ def test_stderr_write_failure_is_quiet_when_stderr_is_unavailable(
     assert result.stderr == ""
 
 
-def test_debug_reports_a_redacted_output_failure(monkeypatch: pytest.MonkeyPatch) -> None:
-    secret = "sk-debug-output-key"
-    write = _NamedTextIOWrapper.write
-
-    def fail_stdout(stream: _NamedTextIOWrapper, text: str) -> int:
-        if stream.name == "<stdout>":
-            raise OSError(errno.ENOSPC, f"fake full disk {secret}")
-        return write(stream, text)
-
-    monkeypatch.setattr(_NamedTextIOWrapper, "write", fail_stdout)
-    result = CliRunner().invoke(cli, ["--debug", "agent"], env={"MISTRAL_API_KEY": secret})
-
-    assert isinstance(result.exception, SystemExit)
-    assert result.exit_code == 1
-    assert "Traceback (most recent call last)" in result.stderr
-    assert "fake full disk [REDACTED]" in result.stderr
-    assert secret not in result.stderr
-
-
 def test_non_output_enospc_is_not_intercepted(monkeypatch: pytest.MonkeyPatch) -> None:
     error = OSError(errno.ENOSPC, "agent guide read failed")
 
@@ -163,31 +144,28 @@ def test_non_output_enospc_is_not_intercepted(monkeypatch: pytest.MonkeyPatch) -
     assert result.exception is error
 
 
-def test_failure_flushing_stdout_before_interpreter_exit() -> None:
-    script = """
-import errno
-import sys
-from moxtral.cli.main import cli
-
-class BufferedOutput:
-    def __init__(self):
-        self.wrote = self.flushed = False
-
-    def write(self, text):
-        self.wrote = True
-        return len(text)
-
-    def flush(self):
-        if self.flushed:
-            raise OSError(errno.ENOSPC, "fake shutdown flush failure")
-        self.flushed = self.wrote
-
-sys.stdout = BufferedOutput()
-cli(["agent", "--schema"])
-"""
-    result = subprocess.run(
-        [sys.executable, "-c", script], capture_output=True, text=True, check=False
-    )
+@pytest.mark.parametrize("failing", [("stdout",), ("stderr",), ("stdout", "stderr")])
+def test_unwritable_descriptor_keeps_the_exit_code_at_interpreter_exit(
+    tmp_path: Path, failing: tuple[str, ...]
+) -> None:
+    # Every write to a read-only descriptor fails, also the flush at interpreter exit.
+    # /dev/full would do the same, but only Linux has it.
+    read_only = tmp_path / "read-only"
+    read_only.touch()
+    script = "from moxtral.cli.main import cli; cli()"
+    # Short output, because Python drops a long one after the first failed write.
+    arguments = ["config", "path"] if "stdout" in failing else ["ocr", "--json", "missing.pdf"]
+    with read_only.open() as unwritable:
+        result = subprocess.run(
+            [sys.executable, "-c", script, *arguments],
+            stdout=unwritable if "stdout" in failing else subprocess.PIPE,
+            stderr=unwritable if "stderr" in failing else subprocess.PIPE,
+            text=True,
+            check=False,
+        )
 
     assert result.returncode == 1, result.stderr
-    assert result.stderr == "Error: Could not write to stdout.\n"
+    if failing == ("stdout",):
+        assert result.stderr == "Error: Could not write to stdout.\n"
+    if failing == ("stderr",):
+        assert result.stdout == ""
