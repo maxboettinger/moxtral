@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import sys
 from dataclasses import dataclass
 from typing import Protocol
@@ -10,6 +11,8 @@ _C1_CSI = "\x9b"
 _C1_ST = "\x9c"
 _STRING_CONTROL_STARTS = {"P", "X", "]", "^", "_"}
 _C1_STRING_CONTROL_STARTS = {"\x90", "\x98", "\x9d", "\x9e", "\x9f"}
+# Every character that _strip_terminal_controls removes or interprets.
+_CONTROL_CHARACTER = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
 
 def _consume_control_string(text: str, start: int, *, osc: bool) -> int:
@@ -63,8 +66,7 @@ def _consume_escape(text: str, start: int) -> int:
     return start + 1
 
 
-def sanitize_terminal_text(text: str) -> str:
-    """Remove terminal control sequences while preserving ordinary text."""
+def _strip_terminal_controls(text: str) -> str:
     sanitized: list[str] = []
     index = 0
     while index < len(text):
@@ -92,6 +94,13 @@ def sanitize_terminal_text(text: str) -> str:
             sanitized.append(character)
         index += 1
     return "".join(sanitized)
+
+
+def sanitize_terminal_text(text: str) -> str:
+    """Remove terminal control sequences while preserving ordinary text."""
+    if _CONTROL_CHARACTER.search(text) is None:
+        return text
+    return _strip_terminal_controls(text)
 
 
 class TextStream(Protocol):
