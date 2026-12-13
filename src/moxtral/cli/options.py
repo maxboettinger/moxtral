@@ -22,27 +22,44 @@ class AppContext:
     config_path: Path = field(default_factory=default_config_path)
     debug: bool = False
     consoles: ConsoleBundle = field(default_factory=create_console_bundle)
+    given_config_paths: tuple[Path, ...] = ()
+    """Every --config value in order. The last one is `config_path`."""
+
+    @property
+    def secret_config_paths(self) -> tuple[Path, ...]:
+        """Return the config files whose keys must be redacted."""
+        return self.given_config_paths or (self.config_path,)
 
 
-def _apply_option(ctx: click.Context, param: click.Parameter, value: Path | bool | None) -> None:
-    current = ctx.ensure_object(AppContext)
-    if not value:
-        return
-    assert param.name is not None
-    updated = replace(current, **{param.name: value})
+def _set_context(ctx: click.Context, updated: AppContext) -> None:
     node: click.Context | None = ctx
     while node is not None:
         node.obj = updated
         node = node.parent
 
 
+def _apply_config(ctx: click.Context, param: click.Parameter, value: tuple[Path, ...]) -> None:
+    current = ctx.ensure_object(AppContext)
+    if value:
+        given = (*current.given_config_paths, *value)
+        _set_context(ctx, replace(current, config_path=value[-1], given_config_paths=given))
+
+
+def _apply_debug(ctx: click.Context, param: click.Parameter, value: bool) -> None:
+    current = ctx.ensure_object(AppContext)
+    if value:
+        _set_context(ctx, replace(current, debug=True))
+
+
 def global_options(command: _Command) -> _Command:
     command = click.option(
         "--config",
         "config_path",
-        type=click.Path(path_type=Path, dir_okay=False),
+        # Not readable=True: ConfigStore reports an unreadable file as a setup error.
+        type=click.Path(path_type=Path, dir_okay=False, readable=False),
+        multiple=True,
         is_eager=True,
-        callback=_apply_option,
+        callback=_apply_config,
         expose_value=False,
         show_default="~/.moxtral/config.toml",
         help=(
@@ -53,7 +70,7 @@ def global_options(command: _Command) -> _Command:
     return click.option(
         "--debug",
         is_flag=True,
-        callback=_apply_option,
+        callback=_apply_debug,
         expose_value=False,
         help="Show detailed error information.",
     )(command)

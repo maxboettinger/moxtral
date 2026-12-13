@@ -35,11 +35,15 @@ terminal controls from every Click usage error, and maps Ctrl-C to exit 130
 (`EXIT_INTERRUPTED`).
 
 `options.py` holds the frozen `AppContext` (config path, debug flag, and a
-`ConsoleBundle`) that every subcommand receives via `@click.pass_obj`, and the
+`ConsoleBundle`, plus `given_config_paths`, every `--config` value, whose keys
+`secret_config_paths` keeps redacted) that every subcommand receives via
+`@click.pass_obj`, and the
 `global_options` decorator. The root group and every command, including each
 `config` subcommand and `agent`, carry `global_options`, so `--config` and
 `--debug` work before or after the subcommand. Each option replaces the object on
-the context and its parents; the later `--config` wins and `--debug` stays on.
+the context and its parents; the last `--config` wins and `--debug` stays on.
+`--config` does not check readability, so `ConfigStore` reports an unreadable
+file as a setup error (exit 3); a directory stays a usage error (exit 2).
 The default config path follows `MOXTRAL_HOME`.
 
 `ocr.py` and `transcribe.py` are near-mirrors. Each declares its
@@ -137,9 +141,10 @@ Secret redaction is a strict invariant enforced here, not in the services. The
 echoed, so the persisted Markdown/JSON and the terminal both receive
 already-scrubbed content; `safe_terminal_text` is applied again on every stderr/
 stdout write as a second layer that also strips terminal control sequences.
-`candidate_secrets` reads the stored key through `ConfigStore.stored_api_key()`,
-which returns the key even when another field of the file is invalid and `None`
-when the file cannot be read, so that a malformed config file cannot mask the real
+`candidate_secrets` reads the stored keys of every given config file through
+`ConfigStore.stored_api_keys()`, which returns the key even when another field
+of the file is invalid, recovers every `api_key = "..."` line from a file that
+is not valid TOML, and returns nothing when the file cannot be read, so that a malformed config file cannot mask the real
 input error the user is trying to diagnose. Progress, saved paths, summaries, and all
 errors go to stderr; for batch commands, only `--stdout` Markdown (with multiple
 documents separated by a `\n\n---\n\n` rule) or `--json` NDJSON records go to

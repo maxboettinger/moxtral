@@ -23,7 +23,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Breaking**: `--dry-run` counts a would-be duplicate under `skipped`, not
   `succeeded`.
 - **Breaking**: Ctrl-C exits 130 in every command, not 1.
-- **Breaking**: `config` subcommands exit 3, not 1, on a broken config file.
+- **Breaking**: `config set`, `config show`, and `config unset` exit 3, not 1,
+  on a broken config file. `config path` only prints the path and exits 0.
 - **Breaking**: `config set api-key` without `--stdin` fails with exit 2 when
   stdin is not a terminal. It used to read the key from the pipe. Add `--stdin`.
 - Import the Mistral SDK only when creating a gateway, cutting CLI startup time
@@ -47,8 +48,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   A failed copy fails the source with `persistence_error`.
 - Add `saved` to the `skipped` record, shaped as in an `ok` record. Both paths
   are `null` without `--output-dir`.
-- Accept `--debug` and `--config` before or after the subcommand. Given twice,
-  the later `--config` wins.
+- Accept `--debug` and `--config` before or after the subcommand. Given more
+  than once, the last `--config` wins, and the keys of every named file stay
+  redacted.
 - Add `MOXTRAL_HOME`. When set and not blank, it replaces `~/.moxtral` for the
   config file, results, and index. `--config` still overrides the config path
   alone. Directories that moxtral creates get mode `0700`, and an existing
@@ -89,7 +91,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   system without hard links no longer loses a paid result.
 - Redact known API keys and strip terminal controls in usage errors.
 - Redact the stored API key even when another field of the configuration file is
-  invalid.
+  invalid, or when the file is not valid TOML: the value of every
+  `api_key = "..."` or `api_key = '...'` line is redacted.
+- Report an unreadable `--config` file as a setup error (exit 3), not a usage
+  error (exit 2). A dry run ignores it, as it ignores other config errors.
 - Use an older saved result under `--stdout` or `--output-dir` when a file of the
   newest one cannot be read, instead of calling the API again. A dry run predicts
   the same. Without a readable result, the source is processed.

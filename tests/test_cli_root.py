@@ -387,3 +387,85 @@ def test_existing_moxtral_home_keeps_its_mode(
     assert result.exit_code == 0, result.stderr
     assert stat.S_IMODE(home.stat().st_mode) == 0o755
     assert stat.S_IMODE((home / "ocr").stat().st_mode) == 0o700
+
+
+def test_usage_error_redacts_the_key_of_a_config_that_is_not_toml(tmp_path: Path) -> None:
+    config_path = tmp_path / "config.toml"
+    config_path.write_text('api_key = "sk-broken-secret"\nthis is not toml\n', encoding="utf-8")
+    source = make_pdf(tmp_path)
+
+    result = CliRunner().invoke(
+        cli, ["--config", str(config_path), "ocr", "--timeout", "sk-broken-secret", str(source)]
+    )
+
+    assert result.exit_code == 2
+    assert "sk-broken-secret" not in result.output
+
+
+@pytest.mark.parametrize("operation", ["ocr"])
+def test_not_processed_records_redact_the_key_of_a_config_that_is_not_toml(
+    harness: Harness,
+) -> None:
+    harness.config_path.write_text(
+        'api_key = "sk-broken-secret"\nthis is not toml\n', encoding="utf-8"
+    )
+    first = "https://example.test/a.pdf?token=sk-broken-secret"
+    later = "https://example.test/b.pdf?token=sk-broken-secret"
+
+    result = harness.invoke(first, later, "--json")
+
+    assert result.exit_code == 3
+    assert "sk-broken-secret" not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["--config", "{first}", "ocr", "--config", "{last}"],
+        ["ocr", "--config", "{first}", "--config", "{last}"],
+    ],
+    ids=["before-and-after", "twice-after"],
+)
+def test_the_key_of_an_earlier_config_stays_redacted(tmp_path: Path, arguments: list[str]) -> None:
+    first, last = tmp_path / "first.toml", tmp_path / "last.toml"
+    ConfigStore(first).set("api-key", "sk-first-secret")
+    ConfigStore(last).set("api-key", "sk-last-secret")
+    paths = {"first": str(first), "last": str(last)}
+    command = [argument.format(**paths) for argument in arguments]
+
+    result = CliRunner().invoke(
+        cli,
+        [*command, "--timeout", "sk-first-secret", "--dry-run", "a.pdf"],
+        env={"MISTRAL_API_KEY": ""},
+    )
+
+    assert result.exit_code == 2
+    assert "sk-first-secret" not in result.output
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file modes")
+def test_an_unreadable_config_is_a_setup_error_and_a_dry_run_ignores_it(
+    tmp_path: Path,
+) -> None:
+    if os.geteuid() == 0:
+        pytest.skip("root can read an unreadable file")
+    config_path = tmp_path / "config.toml"
+    ConfigStore(config_path).set("api-key", "sk-unreadable")
+    config_path.chmod(0)
+    source = make_pdf(tmp_path)
+    runner = CliRunner()
+
+    run = runner.invoke(cli, ["ocr", "--config", str(config_path), "--json", str(source)])
+    dry_run = runner.invoke(cli, ["ocr", "--config", str(config_path), "--dry-run", str(source)])
+    show = runner.invoke(cli, ["config", "show", "--config", str(config_path)])
+
+    assert run.exit_code == 3, run.output
+    assert json.loads(run.stdout.splitlines()[0])["error"]["code"] == "config_error"
+    assert dry_run.exit_code == 0, dry_run.output
+    assert show.exit_code == 3, show.output
+
+
+def test_a_directory_as_config_is_a_usage_error(tmp_path: Path) -> None:
+    result = CliRunner().invoke(cli, ["config", "show", "--config", str(tmp_path)])
+
+    assert result.exit_code == 2

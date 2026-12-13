@@ -311,7 +311,7 @@ Exit codes are part of the stable contract:
 | `0` | Every source succeeded or was skipped as a duplicate (or validated under `--dry-run`). |
 | `1` | At least one source failed. |
 | `2` | Usage error: a bad flag, choice, or flag combination, or a bad option value such as `--pages` or an incompatible `--timestamps`. It fails once before any source and writes no NDJSON to stdout. |
-| `3` | Setup failure: missing API key, unreadable config, or a data folder (`MOXTRAL_HOME` or `~/.moxtral`) that is a file or a dangling symlink, in `ocr`, `transcribe`, and the `config` subcommands. `--dry-run` needs no API key and ignores config errors. |
+| `3` | Setup failure: missing API key, unreadable config, or a data folder (`MOXTRAL_HOME` or `~/.moxtral`) that is a file or a dangling symlink, in `ocr`, `transcribe`, `config set`, `config show`, and `config unset`. `config path` only prints the path and exits 0. `--dry-run` needs no API key and ignores config errors. |
 | `130` | Ctrl-C, in every command. |
 
 For LLM agents and other tooling, `moxtral agent` prints a compact usage guide
@@ -366,7 +366,8 @@ files with mode `0600`, and writes config updates atomically. The key is stored
 as **plaintext**, so protect the account and any backups that contain this file.
 
 Select a different file with the `--config` option, before or after the
-subcommand:
+subcommand. Given more than once, the last `--config` is used, and the keys of
+every named file stay redacted:
 
 ```console
 moxtral --config ./private-config.toml config set api-key

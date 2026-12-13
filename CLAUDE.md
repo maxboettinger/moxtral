@@ -126,7 +126,8 @@ dry-run short-circuiting (which allows `--no-save` and counts would-be duplicate
 under `skipped`), recording the dedupe index before stdout emission, and the exit-code decision
 (`SystemExit(EXIT_FAILURE)` on any source failure; `SystemExit(EXIT_SETUP)` on
 setup failure; Ctrl-C exits `EXIT_INTERRUPTED`; skips count toward neither
-successes nor failures; `config` subcommands exit 3 on a broken config). After a
+successes nor failures; `config set`, `show`, and `unset` exit 3 on a broken config; `config path` only
+prints the path and exits 0). After a
 setup failure or Ctrl-C, `_finish()` writes one `not_processed` record per
 source without an outcome, then the summary, so the summary exists after an
 abort. It is missing only after a closed pipe, a failed write, or a stdout write

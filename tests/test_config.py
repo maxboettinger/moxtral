@@ -297,3 +297,37 @@ def test_set_keeps_the_mode_of_an_existing_moxtral_home(
     ConfigStore(home / "config.toml").set("api-key", "secret")
 
     assert stat.S_IMODE(home.stat().st_mode) == 0o755
+
+
+@pytest.mark.parametrize(
+    ("line", "key"),
+    [
+        ('api_key = "sk-basic-secret"', "sk-basic-secret"),
+        ("  api_key='sk-literal-secret'", "sk-literal-secret"),
+        ('api_key = "sk-\\u0041-escaped"', "sk-A-escaped"),
+    ],
+)
+def test_stored_api_keys_recovers_the_key_from_a_file_that_is_not_toml(
+    tmp_path: Path, line: str, key: str
+) -> None:
+    path = tmp_path / "config.toml"
+    path.write_text(f"{line}\nthis is not toml\n", encoding="utf-8")
+
+    with pytest.raises(ConfigError):
+        ConfigStore(path).load()
+    assert ConfigStore(path).stored_api_keys() == (key,)
+
+
+def test_stored_api_keys_recovers_every_key_line(tmp_path: Path) -> None:
+    path = tmp_path / "config.toml"
+    path.write_bytes(b"api_key = 'sk-first'\n\xff\napi_key = \"sk-second\"\n")
+
+    assert ConfigStore(path).stored_api_keys() == ("sk-first", "sk-second")
+
+
+def test_stored_api_keys_of_a_valid_file(tmp_path: Path) -> None:
+    path = tmp_path / "config.toml"
+    ConfigStore(path).set("api-key", "sk-valid")
+
+    assert ConfigStore(path).stored_api_keys() == ("sk-valid",)
+    assert ConfigStore(tmp_path / "missing.toml").stored_api_keys() == ()

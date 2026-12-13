@@ -77,16 +77,15 @@ def safe_terminal_text(text: str, secrets: tuple[str, ...]) -> str:
     return redact(safe_text, secret_variants)
 
 
-def candidate_secrets(config_path: Path) -> tuple[str, ...]:
+def candidate_secrets(*config_paths: Path) -> tuple[str, ...]:
     """Collect potential keys without allowing config errors to mask input errors."""
     secrets: list[str] = []
     environment_key = os.environ.get("MISTRAL_API_KEY")
     if environment_key is not None and environment_key.strip():
         secrets.append(environment_key)
 
-    configured_key = ConfigStore(config_path).stored_api_key()
-    if configured_key is not None:
-        secrets.append(configured_key)
+    for config_path in config_paths:
+        secrets.extend(ConfigStore(config_path).stored_api_keys())
     return tuple(dict.fromkeys(secrets))
 
 

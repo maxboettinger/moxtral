@@ -312,7 +312,7 @@ class _BatchRun(Generic[RequestT]):
         if self._runtime is not None:
             return self._runtime.secrets
         if self._potential_secrets is None:
-            self._potential_secrets = candidate_secrets(self._context.config_path)
+            self._potential_secrets = candidate_secrets(*self._context.secret_config_paths)
         return self._potential_secrets
 
     def _store(self) -> ResultStore:

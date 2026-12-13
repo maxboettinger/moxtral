@@ -138,8 +138,10 @@ Several invariants are enforced structurally across this package:
   default `~/.moxtral` are repaired; an existing `MOXTRAL_HOME` directory keeps
   its permissions), writes the file `0600` through a same-directory temp file + atomic
   `os.replace`, parses TOML strictly, and rejects unknown keys on load. The key
-  is still stored as plaintext. `ConfigStore.stored_api_key()` reads the key
-  alone, so redaction works even when another field of the file is invalid.
+  is still stored as plaintext. `ConfigStore.stored_api_keys()` reads the key
+  alone, so redaction works even when another field of the file is invalid. From
+  a file that is not valid TOML it recovers every `api_key` line with a basic or
+  literal string, for redaction only.
 - **Atomic, non-clobbering persistence**: `storage.py` writes full content to a
   private temp file (`mkstemp`, `fsync`) in the destination directory, then
   `os.link`s it to each final name; `os.link` fails atomically on `FileExistsError`

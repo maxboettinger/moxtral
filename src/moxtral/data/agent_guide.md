@@ -54,7 +54,8 @@ Recommended agent invocation:
     moxtral transcribe --json --quiet --diarize call.mp3
 
 Root options: `--config PATH` and `--debug` work before or after the
-subcommand (given twice, the later `--config` wins). `--version` goes before it.
+subcommand (given more than once, the last `--config` wins, and the keys of
+every named file stay redacted). `--version` goes before it.
 
 `ocr` options: `--pages 0,2-4` (zero-based), `--table-format inline|markdown|html`,
 `--include-images`, `--image-limit N` and `--image-min-size N` (require
@@ -140,7 +141,8 @@ Error codes: `input_error`, `config_error`, `api_error`, `persistence_error`,
          value such as --pages; no NDJSON on stdout
     3    setup failure: missing API key, unreadable config, or a data folder that is
          a file or a dangling symlink, in ocr, transcribe,
-         and the config subcommands
+         config set, config show, and config unset (config path only prints
+         the path and exits 0)
     130  Ctrl-C, in every command
 
 ## jq recipes

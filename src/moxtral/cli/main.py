@@ -37,17 +37,19 @@ class _RootGroup(click.Group):
         except click.UsageError as error:
             ctx = error.ctx
             app = ctx.find_object(AppContext) if ctx is not None else None
-            config_path = app.config_path if app else default_config_path()
+            config_paths = app.secret_config_paths if app else (default_config_path(),)
             if isinstance(error, click.NoSuchOption) and ctx is not None:
                 # Unknown flags stop Click before even eager option callbacks run.
                 probe = click.Context(
                     ctx.command, ignore_unknown_options=True, resilient_parsing=True
                 )
                 options, _, _ = ctx.command.make_parser(probe).parse_args(args)
-                if "config_path" in options:
-                    config_path = Path(options["config_path"])
+                probed = tuple(Path(path) for path in options.get("config_path") or ())
+                if probed:
+                    given = app.given_config_paths if app else ()
+                    config_paths = (*given, *probed)
             message = error.format_message()
-            safe_message = safe_terminal_text(message, candidate_secrets(config_path))
+            safe_message = safe_terminal_text(message, candidate_secrets(*config_paths))
             if safe_message == message:
                 raise
             raise click.UsageError(safe_message, error.ctx) from None
