@@ -283,3 +283,36 @@ def test_config_show_invalid_utf8_is_a_clean_click_error(tmp_path: Path) -> None
     assert "Error: Could not parse" in result.output
     assert "Traceback" not in result.output
     assert not isinstance(result.exception, UnicodeDecodeError)
+
+
+@pytest.mark.parametrize("command", ["set", "unset"])
+@pytest.mark.parametrize("extra", [(), ("sk-live-extra-argument",)])
+def test_config_wrong_name_is_never_echoed(
+    tmp_path: Path,
+    command: str,
+    extra: tuple[str, ...],
+) -> None:
+    path = tmp_path / "config.toml"
+    secret = "sk-live-mistaken-for-a-name"
+
+    result = CliRunner().invoke(
+        cli,
+        ["--config", str(path), "config", command, secret, *extra],
+    )
+
+    assert result.exit_code == 2
+    assert "unknown name; supported: api-key" in result.stderr
+    for value in (secret, *extra):
+        assert value not in result.stdout + result.stderr
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("command", ["set", "unset"])
+def test_config_help_still_shows_the_supported_name(tmp_path: Path, command: str) -> None:
+    result = CliRunner().invoke(
+        cli,
+        ["--config", str(tmp_path / "config.toml"), "config", command, "--help"],
+    )
+
+    assert result.exit_code == 0
+    assert "{api-key}" in result.output

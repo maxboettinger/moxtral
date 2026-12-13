@@ -24,6 +24,23 @@ def config() -> None:
     """Manage CLI configuration."""
 
 
+class _SettingName(click.Choice[str]):
+    """A name choice that never echoes a rejected value, which may be the API key."""
+
+    def __init__(self) -> None:
+        super().__init__(["api-key"])
+
+    def convert(
+        self,
+        value: object,
+        param: click.Parameter | None,
+        ctx: click.Context | None,
+    ) -> str:
+        if value not in self.choices:
+            self.fail(f"unknown name; supported: {', '.join(self.choices)}", param, ctx)
+        return str(value)
+
+
 def _raise_config_error(
     context: AppContext,
     error: ConfigError,
@@ -48,7 +65,7 @@ def _raise_config_error(
         "ignore_unknown_options": True,
     },
 )
-@click.argument("name", type=click.Choice(["api-key"]))
+@click.argument("name", type=_SettingName())
 @click.option(
     "--stdin",
     "read_stdin",
@@ -113,7 +130,7 @@ def show(context: AppContext) -> None:
 
 
 @config.command("unset")
-@click.argument("name", type=click.Choice(["api-key"]))
+@click.argument("name", type=_SettingName())
 @click.pass_obj
 def unset(context: AppContext, name: str) -> None:
     """Remove a configuration value."""
