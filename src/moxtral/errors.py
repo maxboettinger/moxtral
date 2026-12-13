@@ -7,6 +7,9 @@ EXIT_FAILURE = 1
 EXIT_USAGE = 2
 EXIT_SETUP = 3
 
+# Appended where the status alone names no cause. The response itself stays behind --debug.
+_DEBUG_RESPONSE_HINT = "Run 'moxtral --debug <command> ...' to see the API response."
+
 
 class MoxtralError(Exception):
     """Base exception for expected moxtral failures."""
@@ -88,9 +91,10 @@ def _api_error(status_code: int) -> ApiError:
     elif status_code == 429:
         message = "Mistral rate limit reached. Wait and retry the request."
     elif status_code == 422:
-        message = "Invalid API request. Check the supplied options and try again."
+        advice = "Invalid API request. Check the supplied options and try again."
+        message = f"{advice} {_DEBUG_RESPONSE_HINT}"
     elif 400 <= status_code <= 499:
-        message = f"Mistral rejected the request (HTTP {status_code})."
+        message = f"Mistral rejected the request (HTTP {status_code}). {_DEBUG_RESPONSE_HINT}"
     elif 500 <= status_code <= 599:
         message = f"Mistral server error (HTTP {status_code}). Wait and retry the request."
     else:
