@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import cast
 
 from moxtral.config import create_private_directories
-from moxtral.errors import InputError, error_cause
+from moxtral.errors import InputError, error_cause, redact
 from moxtral.formatters import format_utc_datetime
 from moxtral.models import (
     InputSource,
@@ -40,10 +40,16 @@ class DedupeMatch:
     model: str | None
 
 
-def content_key(source: InputSource) -> str:
-    """Return the identity key for a source's content."""
+def content_key(source: InputSource, secrets: tuple[str, ...] = ()) -> str:
+    """Return the identity key for a source's content.
+
+    The index stores this key, so a URL that contains a known secret is hashed.
+    """
     if source.kind is SourceKind.URL:
-        return f"url:{source.value}"
+        if redact(source.value, secrets) == source.value:
+            return f"url:{source.value}"
+        encoded = source.value.encode("utf-8", "surrogatepass")
+        return f"url-sha256:{hashlib.sha256(encoded).hexdigest()}"
 
     path = source.path if source.path is not None else Path(source.value)
     digest = hashlib.sha256()
@@ -152,8 +158,8 @@ def _parse_entry(
     return DedupeMatch(saved_at=saved_at, markdown=markdown_path, json=json_path, model=model)
 
 
-def _resolved_path_text(path: Path | None) -> str | None:
-    return None if path is None else str(path.resolve())
+def _resolved_path_text(path: Path | None, secrets: tuple[str, ...]) -> str | None:
+    return None if path is None else redact(str(path.resolve()), secrets)
 
 
 class DedupeIndex:
@@ -213,8 +219,9 @@ class DedupeIndex:
         source: InputSource,
         model: str | None,
         saved: SavedResult,
+        secrets: tuple[str, ...] = (),
     ) -> None:
-        """Append one entry describing a newly saved result."""
+        """Append one entry describing a newly saved result, without any known secret."""
         if saved.markdown is None and saved.json is None:
             return
 
@@ -225,14 +232,14 @@ class DedupeIndex:
             "request_fingerprint": request_fingerprint,
             "source": {
                 "kind": source.kind.value,
-                "value": source.value,
-                "filename": source.filename,
+                "value": redact(source.value, secrets),
+                "filename": redact(source.filename, secrets),
             },
-            "model": model,
+            "model": None if model is None else redact(model, secrets),
             "saved_at": format_utc_datetime(self._clock()),
             "artifacts": {
-                "markdown": _resolved_path_text(saved.markdown),
-                "json": _resolved_path_text(saved.json),
+                "markdown": _resolved_path_text(saved.markdown, secrets),
+                "json": _resolved_path_text(saved.json, secrets),
             },
         }
         payload = (

@@ -72,6 +72,21 @@ def test_content_key_uses_url_prefix_with_the_raw_value() -> None:
     assert content_key(source) == "url:https://example.test/files/a.pdf?token=1"
 
 
+def test_content_key_hashes_only_a_url_that_contains_a_known_secret() -> None:
+    secrets = ("fake-key",)
+    plain = make_url_source("https://example.test/a.pdf?token=1")
+    first = make_url_source("https://example.test/a.pdf?token=fake-key")
+    second = make_url_source("https://example.test/b.pdf?token=fake-key")
+
+    assert content_key(plain, secrets) == content_key(plain)
+    # The index keeps this value, so it must never change.
+    assert content_key(first, secrets) == (
+        f"url-sha256:{hashlib.sha256(first.value.encode()).hexdigest()}"
+    )
+    assert content_key(first, secrets) == content_key(first, ("other-key", *secrets))
+    assert content_key(first, secrets) != content_key(second, secrets)
+
+
 def test_content_key_ignores_filename_for_identical_bytes(tmp_path: Path) -> None:
     first = tmp_path / "first.pdf"
     second = tmp_path / "renamed-copy.pdf"
@@ -606,6 +621,30 @@ def test_lookup_ignores_the_content_key_in_other_fields(tmp_path: Path) -> None:
     )
 
     assert match is None
+
+
+def test_record_redacts_known_secrets_in_every_descriptive_field(tmp_path: Path) -> None:
+    index_path = tmp_path / "index.ndjson"
+    index = DedupeIndex(index_path, clock=FakeClock(datetime(2026, 7, 1, tzinfo=UTC)))
+    directory = tmp_path / "fake-key"
+    directory.mkdir()
+
+    index.record(
+        operation=Operation.OCR,
+        content_key="sha256:abc123",
+        request_fingerprint="fingerprint-1",
+        source=make_file_source(tmp_path / "fake-key.pdf"),
+        model="model-fake-key",
+        saved=SavedResult(markdown=directory / "a.md", json=directory / "a.json"),
+        secrets=("fake-key",),
+    )
+
+    line = index_path.read_text(encoding="utf-8")
+    assert "fake-key" not in line
+    entry = json.loads(line)
+    assert entry["content_key"] == "sha256:abc123"
+    assert entry["source"]["filename"] == "[REDACTED].pdf"
+    assert entry["model"] == "model-[REDACTED]"
 
 
 @pytest.mark.parametrize("existing_default", [False, True])

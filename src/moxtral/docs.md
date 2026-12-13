@@ -87,13 +87,15 @@ filenames.
 
 `dedupe.py` gives each request a content-addressed identity: `content_key()`
 hashes a local file's bytes (`sha256:<hex>`) or keys a URL source by its
-literal value, and `request_fingerprint()` hashes the same
+literal value (by the URL's hash, `url-sha256:<hex>`, when it contains a known
+key), and `request_fingerprint()` hashes the same
 `*_request_metadata()` used for the JSON envelope (minus `timeout_ms` and
 `retries`, with `timestamps` order-normalized so flag order never defeats a
 match) — retry count is an execution detail, not part of a request's identity.
 `DedupeIndex.lookup()` / `.record()` read and append the append-only
 `~/.moxtral/index.ndjson` that the batch runner in [`cli/`](cli/docs.md) uses
-to skip duplicates and then record new results.
+to skip duplicates and then record new results. `.record()` redacts known keys
+from every descriptive field.
 
 ### Things to Know
 

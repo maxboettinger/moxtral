@@ -419,7 +419,7 @@ class _BatchRun(Generic[RequestT]):
         match: DedupeMatch | None = None
         if not self._dedupe.force:
             try:
-                key = content_key(request.source)
+                key = content_key(request.source, secrets)
                 fingerprint = request_fingerprint(metadata)
             except Exception as error:
                 self._report_failure(error, source_value)
@@ -467,7 +467,7 @@ class _BatchRun(Generic[RequestT]):
         skip_dedupe_entirely = self._options.no_save and self._dedupe.force
         try:
             if not skip_dedupe_entirely:
-                key = content_key(request.source)
+                key = content_key(request.source, secrets)
                 fingerprint = request_fingerprint(metadata)
                 if not self._dedupe.force:
                     match = self._find_duplicate(key=key, fingerprint=fingerprint)
@@ -528,6 +528,7 @@ class _BatchRun(Generic[RequestT]):
                     source=request.source,
                     model=model_value if isinstance(model_value, str) else None,
                     saved=saved,
+                    secrets=secrets,
                 )
             except OSError as error:
                 if not self._options.quiet:

@@ -245,7 +245,7 @@ exists — no charge, no network call:
 
 - **Content** matches by SHA-256 of a local file's bytes (renames don't
   matter; different bytes never match) or by the literal value of a URL
-  source.
+  source (by its SHA-256 if the URL contains a known API key).
 - **Options** must match too: the same model, language, diarization,
   timestamps, pages, table format, and other request options (`--timeout` and
   `--retries` are ignored).

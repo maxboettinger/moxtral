@@ -7,6 +7,7 @@ from typing import cast
 import pytest
 from conftest import CommandName, FakeSdkError, Harness, make_audio, make_pdf, parse_ndjson
 
+from moxtral.config import ConfigStore
 from moxtral.console import ConsoleBundle
 
 SourceFactory = Callable[[str], Path]
@@ -196,6 +197,45 @@ def test_force_reprocesses_and_records_a_second_index_entry(
         (harness.output_root / "index.ndjson").read_text(encoding="utf-8").strip().splitlines()
     )
     assert len(index_lines) == 2
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://example.test/file.bin?token=config-secret",
+        "https://example.test/config-secret/file.bin",
+        "https://example.test/config-secret",
+    ],
+    ids=["query", "path", "last-path-segment"],
+)
+def test_known_key_in_a_url_or_model_never_reaches_the_index_or_a_file_name(
+    harness: Harness, saved_dir: Path, url: str
+) -> None:
+    result = harness.invoke(url, "--model", "model-config-secret")
+
+    assert result.exit_code == 0, result.stderr
+    index_text = (harness.output_root / "index.ndjson").read_text(encoding="utf-8")
+    assert "config-secret" not in index_text
+    assert "model-[REDACTED]" in index_text
+    assert [path.name for path in saved_dir.iterdir() if "config-secret" in path.name] == []
+
+
+def test_url_with_a_known_key_is_the_same_source_wherever_the_key_comes_from(
+    harness: Harness,
+) -> None:
+    url = "https://example.test/file.bin?token=config-secret"
+    harness.invoke(url)
+    ConfigStore(harness.config_path).unset("api-key")
+    from_environment = {"MISTRAL_API_KEY": "config-secret"}
+
+    same = harness.invoke(url, env=from_environment)
+    preview = harness.invoke(url, "--dry-run", env=from_environment)
+    other = harness.invoke(f"{url}&page=2", env=from_environment)
+
+    assert "Skipping duplicate:" in same.stderr
+    assert "Would skip (duplicate):" in preview.stderr
+    assert "1 succeeded, 0 failed, 0 skipped" in other.stderr
+    assert len(harness.gateway.requests) == 2
 
 
 def test_environment_api_key_takes_precedence_without_leaking(
