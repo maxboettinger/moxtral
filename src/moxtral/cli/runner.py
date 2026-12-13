@@ -12,6 +12,7 @@ from moxtral.cli.common import (
     extend_secrets,
     nonnegative_integer,
     positive_days,
+    redact_json_mapping,
     redact_result,
     report_error,
     safe_terminal_text,
@@ -432,7 +433,7 @@ class _BatchRun(Generic[RequestT]):
                 self._emit_record(
                     build_dry_run_record(
                         source=redact(source_value, secrets),
-                        request_metadata=metadata,
+                        request_metadata=redact_json_mapping(metadata, secrets),
                         duplicate=_existing_result(match, secrets),
                     )
                 )
@@ -450,7 +451,7 @@ class _BatchRun(Generic[RequestT]):
             self._emit_record(
                 build_dry_run_record(
                     source=redact(source_value, secrets),
-                    request_metadata=metadata,
+                    request_metadata=redact_json_mapping(metadata, secrets),
                 )
             )
         elif not self._options.quiet:

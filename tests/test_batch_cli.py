@@ -9,6 +9,7 @@ from conftest import CommandName, FakeSdkError, Harness, make_audio, make_pdf, p
 
 from moxtral.config import ConfigStore
 from moxtral.console import ConsoleBundle
+from moxtral.models import JSONValue
 
 SourceFactory = Callable[[str], Path]
 
@@ -371,6 +372,29 @@ def test_dry_run_accepts_no_save_without_an_output_stream(
     assert "Would process:" in result.stderr
     assert harness.gateway.requests == []
     assert not saved_dir.exists()
+
+
+def test_dry_run_json_redacts_a_known_key_in_the_request_like_a_real_run(
+    harness: Harness, make_source: SourceFactory
+) -> None:
+    arguments = [str(make_source("sample")), "--json", "--model", "model-config-secret"]
+    if harness.operation == "transcribe":
+        arguments += ["--context-bias", "config-secret", "--context-bias", "plain"]
+
+    new = harness.invoke(*arguments, "--dry-run")
+    real = harness.invoke(*arguments)
+    duplicate = harness.invoke(*arguments, "--dry-run")
+
+    for result in (new, real, duplicate):
+        assert result.exit_code == 0, result.stderr
+        assert "config-secret" not in result.stdout
+    new_record, real_record, duplicate_record = (
+        parse_ndjson(result.stdout)[0] for result in (new, real, duplicate)
+    )
+    assert "duplicate" not in new_record
+    assert "duplicate" in duplicate_record
+    expected = cast("dict[str, JSONValue]", real_record["envelope"])["request"]
+    assert new_record["request"] == duplicate_record["request"] == expected
 
 
 @pytest.mark.parametrize("dry_run", [(), ("--dry-run",)])

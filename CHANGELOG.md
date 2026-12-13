@@ -33,6 +33,7 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   errors at `--debug`, and clarify command `--help` text and examples.
 - Keep known API keys out of the duplicate index. A key in a source URL or
   model name is redacted, and such a URL is matched by its hash.
+- Redact known API keys in the `request` object of `--dry-run --json` records.
 
 ## [0.5.0] - 2026-10-26
 
