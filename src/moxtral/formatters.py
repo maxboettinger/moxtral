@@ -254,6 +254,8 @@ def build_skipped_record(
     *,
     source: str,
     existing: dict[str, JSONValue],
+    saved_markdown: str | None,
+    saved_json: str | None,
 ) -> dict[str, JSONValue]:
     """Build the stdout record for a source skipped as a duplicate."""
     return {
@@ -262,6 +264,7 @@ def build_skipped_record(
         "source": source,
         "reason": "duplicate",
         "existing": existing,
+        "saved": {"markdown": saved_markdown, "json": saved_json},
     }
 
 

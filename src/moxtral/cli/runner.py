@@ -439,10 +439,31 @@ class _BatchRun(Generic[RequestT]):
         except (OSError, UnicodeError):
             return None
 
+    def _copy_duplicate(self, match: DedupeMatch) -> SavedResult:
+        """Copy the saved files that --format selects into --output-dir, if it is given."""
+        output_dir = self._options.output_dir
+        if output_dir is None:
+            return SavedResult()
+        output_format = self._options.output_format
+        selected = SavedResult(
+            markdown=None if output_format is OutputFormat.JSON else match.markdown,
+            json=None if output_format is OutputFormat.MD else match.json,
+        )
+        return self._store().copy(self._plan.operation, selected, output_dir)
+
+    def _report_saved(self, saved: SavedResult, secrets: tuple[str, ...]) -> None:
+        if self._options.quiet:
+            return
+        for path in (saved.markdown, saved.json):
+            if path is not None:
+                safe_path = safe_terminal_text(str(path), secrets)
+                self._context.consoles.write_stderr(f"Saved: {safe_path}\n")
+
     def _emit_duplicate_skip(
         self,
         source_value: str,
         duplicate: _Duplicate,
+        copies: SavedResult,
         secrets: tuple[str, ...],
     ) -> None:
         match = duplicate.match
@@ -457,11 +478,7 @@ class _BatchRun(Generic[RequestT]):
                 if path is not None:
                     safe_path = safe_terminal_text(str(path), secrets)
                     self._context.consoles.write_stderr(f"Existing: {safe_path}\n")
-            if self._options.output_dir is not None:
-                self._context.consoles.write_stderr(
-                    "Note: --output-dir was not used; the existing result stays at the "
-                    "path above. Use --force to write a new copy.\n"
-                )
+        self._report_saved(copies, secrets)
         self._settle("skipped")
         if duplicate.markdown is not None:
             if self._wrote_document:
@@ -473,6 +490,8 @@ class _BatchRun(Generic[RequestT]):
                 build_skipped_record(
                     source=redact(source_value, secrets),
                     existing=_existing_result(match, secrets),
+                    saved_markdown=_redact_optional(copies.markdown, secrets),
+                    saved_json=_redact_optional(copies.json, secrets),
                 )
             )
 
@@ -541,7 +560,12 @@ class _BatchRun(Generic[RequestT]):
             return
 
         if duplicate is not None:
-            self._emit_duplicate_skip(source_value, duplicate, secrets)
+            try:
+                copies = self._copy_duplicate(duplicate.match)
+            except Exception as error:
+                self._report_failure(error, source_value)
+                return
+            self._emit_duplicate_skip(source_value, duplicate, copies, secrets)
             return
 
         if self._runtime is None:
@@ -595,11 +619,7 @@ class _BatchRun(Generic[RequestT]):
                         )
                     )
 
-        if not self._options.quiet:
-            for path in (saved.markdown, saved.json):
-                if path is not None:
-                    safe_path = safe_terminal_text(str(path), secrets)
-                    self._context.consoles.write_stderr(f"Saved: {safe_path}\n")
+        self._report_saved(saved, secrets)
         record_line: str | None = None
         if self._options.write_json_stdout:
             try:
@@ -607,12 +627,8 @@ class _BatchRun(Generic[RequestT]):
                     build_ok_record(
                         source=redact(source_value, secrets),
                         envelope=build_envelope(safe_result, get_cli_version()),
-                        saved_markdown=(
-                            None if saved.markdown is None else redact(str(saved.markdown), secrets)
-                        ),
-                        saved_json=(
-                            None if saved.json is None else redact(str(saved.json), secrets)
-                        ),
+                        saved_markdown=_redact_optional(saved.markdown, secrets),
+                        saved_json=_redact_optional(saved.json, secrets),
                     )
                 )
             except (TypeError, ValueError) as error:

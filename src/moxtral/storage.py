@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import tempfile
 from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
@@ -15,6 +16,7 @@ from moxtral.models import ApiResult, Operation, OutputFormat, SavedResult, utc_
 
 _FALLBACK_NAME_MAX = 255
 _MAX_PRESERVED_EXTENSION_BYTES = 16
+_SAVED_NAME = re.compile(r"(\d{8}T\d{6}\.\d{6}Z)-(.+)", re.DOTALL)
 
 
 def get_cli_version() -> str:
@@ -137,6 +139,27 @@ def _candidate_destinations(
     fitted_filename = _fit_source_filename(source_filename, byte_limit)
     base_name = f"{prefix}{fitted_filename}"
     return {extension: directory / f"{base_name}{extension}" for extension in extensions}
+
+
+def _copy_name(name: str, suffix: int) -> str:
+    """Return a saved file's name with a collision suffix after its timestamp, as `save` does."""
+    if suffix == 0:
+        return name
+    match = _SAVED_NAME.fullmatch(name)
+    if match is None:
+        path = Path(name)
+        return f"{path.stem}-{suffix}{path.suffix}"
+    return f"{match[1]}-{suffix}-{match[2]}"
+
+
+def _holds(path: Path, content: bytes) -> bool | None:
+    """Return None if the name is free, else whether the file there holds `content`."""
+    if not os.path.lexists(path):
+        return None
+    try:
+        return path.read_bytes() == content
+    except OSError:
+        return False
 
 
 def _is_within(path: Path, directory: Path) -> bool:
@@ -270,5 +293,47 @@ class ResultStore:
                         json=destinations.get(".json"),
                     )
                 suffix += 1
+        finally:
+            _unlink_quietly(temps.values())
+
+    def copy(self, operation: Operation, saved: SavedResult, output_dir: Path) -> SavedResult:
+        """Copy saved result files into `output_dir` under their names, never overwriting.
+
+        A file of that name with the same content counts as the copy. Other content moves
+        every file of the pair to the next collision suffix.
+        """
+        files = {
+            key: path
+            for key, path in (("markdown", saved.markdown), ("json", saved.json))
+            if path is not None
+        }
+        contents: dict[str, bytes] = {}
+        for key, path in files.items():
+            try:
+                contents[key] = path.read_bytes()
+            except OSError as error:
+                raise PersistenceError(f"Could not read saved result '{path}': {error}.") from error
+
+        directory = self._create_directory(operation, output_dir)
+        temps: dict[str, Path] = {}
+        try:
+            suffix = 0
+            while True:
+                destinations = {
+                    key: directory / _copy_name(path.name, suffix) for key, path in files.items()
+                }
+                held = {key: _holds(path, contents[key]) for key, path in destinations.items()}
+                if False not in held.values():
+                    missing = {key: path for key, path in destinations.items() if held[key] is None}
+                    for key in missing:
+                        if key not in temps:
+                            temps[key] = _write_temp_file(contents[key], directory)
+                    if _link_into_place(temps, missing):
+                        return SavedResult(
+                            markdown=destinations.get("markdown"), json=destinations.get("json")
+                        )
+                suffix += 1
+        except OSError as error:
+            raise PersistenceError(f"Could not copy result to '{directory}': {error}.") from error
         finally:
             _unlink_quietly(temps.values())

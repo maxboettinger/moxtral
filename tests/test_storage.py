@@ -13,6 +13,7 @@ from moxtral.models import (
     JSONMapping,
     Operation,
     OutputFormat,
+    SavedResult,
     SourceKind,
 )
 from moxtral.storage import ResultStore
@@ -450,3 +451,87 @@ def test_save_to_the_default_base_itself_creates_it_privately(
         os.umask(previous)
 
     assert base.stat().st_mode & 0o777 == 0o700
+
+
+def _saved_pair(directory: Path, name: str = "20260702T123456.123456Z-input.pdf") -> SavedResult:
+    directory.mkdir(parents=True, exist_ok=True)
+    markdown = directory / f"{name}.md"
+    json_path = directory / f"{name}.json"
+    markdown.write_text("# saved", encoding="utf-8")
+    json_path.write_text("{}\n", encoding="utf-8")
+    return SavedResult(markdown=markdown, json=json_path)
+
+
+def test_copy_keeps_the_names_privately_and_leaves_no_temp_file(tmp_path: Path) -> None:
+    saved = _saved_pair(tmp_path / "saved")
+    output_dir = tmp_path / "out"
+
+    copies = ResultStore().copy(Operation.OCR, saved, output_dir)
+
+    assert copies == SavedResult(
+        markdown=output_dir / "20260702T123456.123456Z-input.pdf.md",
+        json=output_dir / "20260702T123456.123456Z-input.pdf.json",
+    )
+    assert sorted(path.name for path in output_dir.iterdir()) == [
+        "20260702T123456.123456Z-input.pdf.json",
+        "20260702T123456.123456Z-input.pdf.md",
+    ]
+    assert copies.markdown is not None
+    assert copies.markdown.read_text(encoding="utf-8") == "# saved"
+    if os.name == "posix":
+        assert copies.markdown.stat().st_mode & 0o777 == 0o600
+
+
+def test_copy_counts_a_file_with_the_same_content_and_writes_nothing(tmp_path: Path) -> None:
+    saved = _saved_pair(tmp_path / "saved")
+    first = ResultStore().copy(Operation.OCR, saved, tmp_path / "out")
+    assert first.markdown is not None
+    inode = first.markdown.stat().st_ino
+
+    again = ResultStore().copy(Operation.OCR, saved, tmp_path / "out")
+    in_place = ResultStore().copy(Operation.OCR, saved, tmp_path / "saved")
+
+    assert again == first
+    assert first.markdown.stat().st_ino == inode
+    assert in_place == saved
+    assert len(list((tmp_path / "saved").iterdir())) == 2
+
+
+def test_copy_uses_one_collision_suffix_for_both_files_of_a_pair(tmp_path: Path) -> None:
+    saved = _saved_pair(tmp_path / "saved")
+    output_dir = tmp_path / "out"
+    output_dir.mkdir()
+    (output_dir / "20260702T123456.123456Z-input.pdf.json").write_text("other", encoding="utf-8")
+
+    copies = ResultStore().copy(Operation.OCR, saved, output_dir)
+
+    assert copies == SavedResult(
+        markdown=output_dir / "20260702T123456.123456Z-1-input.pdf.md",
+        json=output_dir / "20260702T123456.123456Z-1-input.pdf.json",
+    )
+    assert (output_dir / "20260702T123456.123456Z-input.pdf.json").read_text() == "other"
+    assert not (output_dir / "20260702T123456.123456Z-input.pdf.md").exists()
+
+
+def test_copy_of_one_format_leaves_the_other_out(tmp_path: Path) -> None:
+    saved = _saved_pair(tmp_path / "saved")
+
+    copies = ResultStore().copy(Operation.OCR, SavedResult(json=saved.json), tmp_path / "out")
+
+    assert copies.markdown is None
+    assert [path.name for path in (tmp_path / "out").iterdir()] == [
+        "20260702T123456.123456Z-input.pdf.json"
+    ]
+
+
+def test_copy_of_a_missing_file_fails_without_writing(tmp_path: Path) -> None:
+    saved = _saved_pair(tmp_path / "saved")
+    assert saved.json is not None
+    saved.json.unlink()
+    output_dir = tmp_path / "out"
+    output_dir.mkdir()
+
+    with pytest.raises(PersistenceError, match="Could not read saved result"):
+        ResultStore().copy(Operation.OCR, saved, output_dir)
+
+    assert list(output_dir.iterdir()) == []

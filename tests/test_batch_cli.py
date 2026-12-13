@@ -407,49 +407,179 @@ def test_terminal_controls_cannot_split_secret_in_persisted_markdown_or_stdout(
     assert "[REDACTED]" in persisted
 
 
-_OUTPUT_DIR_NOTE = (
-    "Note: --output-dir was not used; the existing result stays at the path above. "
-    "Use --force to write a new copy.\n"
-)
+def _names(directory: Path) -> list[str]:
+    return sorted(path.name for path in directory.iterdir())
+
+
+def _index_lines(harness: Harness) -> int:
+    return len((harness.output_root / "index.ndjson").read_text(encoding="utf-8").splitlines())
 
 
 @pytest.mark.parametrize("extra", [(), ("--json",), ("--stdout",)])
-def test_duplicate_skip_says_output_dir_was_not_used(
+def test_duplicate_skip_copies_the_saved_files_to_output_dir(
     harness: Harness,
     make_source: SourceFactory,
+    saved_dir: Path,
     tmp_path: Path,
     extra: tuple[str, ...],
 ) -> None:
     source = make_source("sample")
-    output_dir = tmp_path / "custom-output"
     harness.invoke(str(source))
+    output_dir = tmp_path / "custom-output"
 
     result = harness.invoke(str(source), "--output-dir", str(output_dir), *extra)
 
-    assert result.exit_code == 0
-    assert result.stderr.count(_OUTPUT_DIR_NOTE) == 1
-    assert "--output-dir" not in result.stdout
+    assert result.exit_code == 0, result.stderr
+    assert len(harness.gateway.requests) == 1
+    assert len(harness.api_keys) == 1
+    assert _index_lines(harness) == 1
+    assert _names(output_dir) == _names(saved_dir)
+    for copy in output_dir.iterdir():
+        assert copy.read_bytes() == (saved_dir / copy.name).read_bytes()
+        if os.name == "posix":
+            assert copy.stat().st_mode & 0o777 == 0o600
+        assert f"Saved: {copy}\n" in result.stderr
+    assert "Skipping duplicate:" in result.stderr
+    if extra == ("--json",):
+        records = parse_ndjson(result.stdout)
+        _assert_records_match_schema(records)
+        existing = cast("dict[str, JSONValue]", records[0]["existing"])
+        saved = cast("dict[str, JSONValue]", records[0]["saved"])
+        assert Path(cast(str, existing["markdown"])).parent == saved_dir.resolve()
+        assert saved == {
+            "markdown": str(next(output_dir.glob("*.md"))),
+            "json": str(next(output_dir.glob("*.json"))),
+        }
+
+
+def test_skipped_record_without_output_dir_has_null_saved_paths(
+    harness: Harness, make_source: SourceFactory
+) -> None:
+    source = make_source("sample")
+    harness.invoke(str(source))
+
+    result = harness.invoke(str(source), "--json")
+
+    records = parse_ndjson(result.stdout)
+    _assert_records_match_schema(records)
+    assert records[0]["saved"] == {"markdown": None, "json": None}
+
+
+@pytest.mark.parametrize("first_format", ["md", "both"])
+def test_copy_follows_format_when_the_match_covers_only_the_needed_files(
+    harness: Harness, make_source: SourceFactory, tmp_path: Path, first_format: str
+) -> None:
+    source = make_source("sample")
+    harness.invoke(str(source), "--format", first_format)
+    output_dir = tmp_path / "custom-output"
+
+    result = harness.invoke(
+        str(source), "--format", "md", "--output-dir", str(output_dir), "--json"
+    )
+
+    assert result.exit_code == 0, result.stderr
+    assert len(harness.gateway.requests) == 1
+    assert [path.suffix for path in output_dir.iterdir()] == [".md"]
+    saved = cast("dict[str, JSONValue]", parse_ndjson(result.stdout)[0]["saved"])
+    assert saved["json"] is None
+    assert saved["markdown"] == str(next(output_dir.glob("*.md")))
+
+
+@pytest.mark.parametrize("where", ["other", "same"])
+def test_repeated_copy_writes_nothing_new(
+    harness: Harness, make_source: SourceFactory, saved_dir: Path, tmp_path: Path, where: str
+) -> None:
+    source = make_source("sample")
+    output_dir = saved_dir if where == "same" else tmp_path / "custom-output"
+    harness.invoke(str(source), "--output-dir", str(output_dir))
+    first = harness.invoke(str(source), "--output-dir", str(output_dir), "--json")
+    names = _names(output_dir)
+
+    second = harness.invoke(str(source), "--output-dir", str(output_dir), "--json")
+
+    assert second.exit_code == 0, second.stderr
+    assert _names(output_dir) == names
+    assert len(names) == 2
+    assert parse_ndjson(second.stdout)[0]["saved"] == parse_ndjson(first.stdout)[0]["saved"]
+    if where == "same":
+        record = parse_ndjson(second.stdout)[0]
+        existing = cast("dict[str, JSONValue]", record["existing"])
+        saved = cast("dict[str, JSONValue]", record["saved"])
+        assert Path(cast(str, saved["markdown"])).resolve() == Path(cast(str, existing["markdown"]))
+
+
+def test_copy_with_other_content_at_the_name_uses_the_next_suffix_for_the_pair(
+    harness: Harness, make_source: SourceFactory, saved_dir: Path, tmp_path: Path
+) -> None:
+    source = make_source("sample")
+    harness.invoke(str(source))
+    output_dir = tmp_path / "custom-output"
+    output_dir.mkdir()
+    (markdown,) = saved_dir.glob("*.md")
+    (output_dir / markdown.name).write_text("other content", encoding="utf-8")
+
+    result = harness.invoke(str(source), "--output-dir", str(output_dir))
+
+    assert result.exit_code == 0, result.stderr
+    assert (output_dir / markdown.name).read_text(encoding="utf-8") == "other content"
+    stamp, rest = markdown.name.split("-", maxsplit=1)
+    json_name = markdown.name.removesuffix(".md") + ".json"
+    assert (output_dir / f"{stamp}-1-{rest}").read_bytes() == markdown.read_bytes()
+    assert (output_dir / f"{stamp}-1-{json_name.split('-', maxsplit=1)[1]}").is_file()
+    assert not (output_dir / json_name).exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file modes")
+def test_failed_copy_fails_its_source_without_an_api_call_and_later_sources_go_on(
+    harness: Harness, make_source: SourceFactory, saved_dir: Path, tmp_path: Path
+) -> None:
+    if os.geteuid() == 0:
+        pytest.skip("root can read an unreadable file")
+    duplicate, later = make_source("duplicate"), make_source("later")
+    harness.invoke(str(duplicate))
+    (markdown,) = saved_dir.glob("*.md")
+    markdown.chmod(0)
+    output_dir = tmp_path / "custom-output"
+
+    result = harness.invoke(str(duplicate), str(later), "--output-dir", str(output_dir), "--json")
+
+    assert result.exit_code == 1
+    records = parse_ndjson(result.stdout)
+    _assert_records_match_schema(records)
+    assert [record["status"] for record in records] == ["error", "ok", "summary"]
+    error = cast("dict[str, JSONValue]", records[0]["error"])
+    assert error["code"] == "persistence_error"
+    assert [request.source.path for request in harness.gateway.requests] == [duplicate, later]
+    assert "Skipping duplicate:" not in result.stderr
+
+
+def test_dry_run_copies_nothing(
+    harness: Harness, make_source: SourceFactory, tmp_path: Path
+) -> None:
+    source = make_source("sample")
+    harness.invoke(str(source))
+    output_dir = tmp_path / "custom-output"
+
+    result = harness.invoke(str(source), "--output-dir", str(output_dir), "--dry-run")
+
+    assert result.exit_code == 0, result.stderr
     assert not output_dir.exists()
 
 
-@pytest.mark.parametrize("quiet", [False, True])
-def test_output_dir_note_is_only_for_a_loud_skip(
-    harness: Harness,
-    make_source: SourceFactory,
-    tmp_path: Path,
-    quiet: bool,
+def test_copy_redacts_a_known_key_in_the_output_dir(
+    harness: Harness, make_source: SourceFactory, tmp_path: Path
 ) -> None:
     source = make_source("sample")
-    output_dir = str(tmp_path / "custom-output")
     harness.invoke(str(source))
+    output_dir = tmp_path / "config-secret"
 
-    if quiet:
-        result = harness.invoke(str(source), "--output-dir", output_dir, "--quiet")
-    else:
-        result = harness.invoke(str(source))
+    result = harness.invoke(str(source), "--output-dir", str(output_dir), "--json")
 
-    assert result.exit_code == 0
-    assert "--output-dir" not in result.stderr
+    assert result.exit_code == 0, result.stderr
+    assert len(list(output_dir.iterdir())) == 2
+    assert "config-secret" not in result.stdout + result.stderr
+    assert "Saved: " in result.stderr
+    assert _index_lines(harness) == 1
 
 
 def test_dry_run_accepts_no_save_without_an_output_stream(

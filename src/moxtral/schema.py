@@ -38,6 +38,14 @@ def record_schema() -> dict[str, JSONValue]:
             "cli_version": {"type": "string"},
         },
     }
+    saved: dict[str, JSONValue] = {
+        "type": "object",
+        "required": ["markdown", "json"],
+        "properties": {
+            "markdown": _nullable_string(),
+            "json": _nullable_string(),
+        },
+    }
     ok_variant: dict[str, JSONValue] = {
         "required": ["schema_version", "status", "source", "envelope", "saved"],
         "properties": {
@@ -45,14 +53,7 @@ def record_schema() -> dict[str, JSONValue]:
             "status": {"const": "ok"},
             "source": {"type": "string"},
             "envelope": envelope,
-            "saved": {
-                "type": "object",
-                "required": ["markdown", "json"],
-                "properties": {
-                    "markdown": _nullable_string(),
-                    "json": _nullable_string(),
-                },
-            },
+            "saved": saved,
         },
     }
     error_variant: dict[str, JSONValue] = {
@@ -101,13 +102,14 @@ def record_schema() -> dict[str, JSONValue]:
         },
     }
     skipped_variant: dict[str, JSONValue] = {
-        "required": ["schema_version", "status", "source", "reason", "existing"],
+        "required": ["schema_version", "status", "source", "reason", "existing", "saved"],
         "properties": {
             "schema_version": schema_version,
             "status": {"const": "skipped"},
             "source": {"type": "string"},
             "reason": {"const": "duplicate"},
             "existing": existing_result,
+            "saved": saved,
         },
     }
     not_processed_variant: dict[str, JSONValue] = {

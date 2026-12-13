@@ -77,6 +77,8 @@ def test_record_schema_required_keys_match_builders() -> None:
         "skipped": build_skipped_record(
             source="doc.pdf",
             existing=_SAMPLE_EXISTING,
+            saved_markdown="/out/doc.md",
+            saved_json=None,
         ),
         "not_processed": build_not_processed_record(source="doc.pdf", reason="setup_error"),
         "summary": build_summary_record(succeeded=1, failed=0, skipped=0, not_processed=0),

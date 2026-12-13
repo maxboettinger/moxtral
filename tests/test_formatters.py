@@ -469,13 +469,16 @@ def test_build_skipped_record_shape() -> None:
         json_path=None,
         model="mistral-ocr-latest",
     )
-    record = build_skipped_record(source="doc.pdf", existing=existing)
+    record = build_skipped_record(
+        source="doc.pdf", existing=existing, saved_markdown="/out/a.md", saved_json=None
+    )
     assert record == {
         "schema_version": RECORD_SCHEMA_VERSION,
         "status": "skipped",
         "source": "doc.pdf",
         "reason": "duplicate",
         "existing": existing,
+        "saved": {"markdown": "/out/a.md", "json": None},
     }
 
 
