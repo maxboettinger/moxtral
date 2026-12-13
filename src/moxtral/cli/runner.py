@@ -391,6 +391,11 @@ class _BatchRun(Generic[RequestT]):
                 if path is not None:
                     safe_path = safe_terminal_text(str(path), secrets)
                     self._context.consoles.write_stderr(f"Existing: {safe_path}\n")
+            if self._options.output_dir is not None:
+                self._context.consoles.write_stderr(
+                    "Note: --output-dir was not used; the existing result stays at the "
+                    "path above. Use --force to write a new copy.\n"
+                )
         if self._options.write_markdown_stdout and existing_markdown is not None:
             if self._wrote_document:
                 self._context.consoles.write_stdout(_STDOUT_SEPARATOR)

@@ -271,3 +271,48 @@ def test_terminal_controls_cannot_split_secret_in_persisted_markdown_or_stdout(
     assert result.stdout == persisted
     assert secret not in result.stdout + result.stderr + persisted
     assert "[REDACTED]" in persisted
+
+
+_OUTPUT_DIR_NOTE = (
+    "Note: --output-dir was not used; the existing result stays at the path above. "
+    "Use --force to write a new copy.\n"
+)
+
+
+@pytest.mark.parametrize("extra", [(), ("--json",), ("--stdout",)])
+def test_duplicate_skip_says_output_dir_was_not_used(
+    harness: Harness,
+    make_source: SourceFactory,
+    tmp_path: Path,
+    extra: tuple[str, ...],
+) -> None:
+    source = make_source("sample")
+    output_dir = tmp_path / "custom-output"
+    harness.invoke(str(source))
+
+    result = harness.invoke(str(source), "--output-dir", str(output_dir), *extra)
+
+    assert result.exit_code == 0
+    assert result.stderr.count(_OUTPUT_DIR_NOTE) == 1
+    assert "--output-dir" not in result.stdout
+    assert not output_dir.exists()
+
+
+@pytest.mark.parametrize("quiet", [False, True])
+def test_output_dir_note_is_only_for_a_loud_skip(
+    harness: Harness,
+    make_source: SourceFactory,
+    tmp_path: Path,
+    quiet: bool,
+) -> None:
+    source = make_source("sample")
+    output_dir = str(tmp_path / "custom-output")
+    harness.invoke(str(source))
+
+    if quiet:
+        result = harness.invoke(str(source), "--output-dir", output_dir, "--quiet")
+    else:
+        result = harness.invoke(str(source))
+
+    assert result.exit_code == 0
+    assert "--output-dir" not in result.stderr
