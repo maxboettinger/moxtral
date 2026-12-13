@@ -596,6 +596,56 @@ def test_lookup_matches_every_json_spelling_of_the_content_key(
     assert match.model == "expected"
 
 
+@pytest.mark.parametrize(
+    "damage",
+    [
+        pytest.param(lambda line: b"\xff\xfe\n", id="line-of-invalid-utf-8"),
+        pytest.param(lambda line: line.replace(b'"damaged"', b'"d\xffmaged"'), id="invalid-byte"),
+        pytest.param(
+            lambda line: line.replace(b'"damaged"', b"[" * 200_000 + b"]" * 200_000),
+            id="deep-nesting",
+        ),
+        pytest.param(
+            lambda line: line.replace(b"2026-07-01T00:00:00Z", b"9999-12-31T23:59:59-23:00"),
+            id="date-out-of-range",
+        ),
+    ],
+)
+def test_lookup_skips_only_the_damaged_line(
+    tmp_path: Path, damage: Callable[[bytes], bytes]
+) -> None:
+    key = "sha256:abc123"
+    entry: dict[str, JSONValue] = {
+        "schema_version": 1,
+        "operation": "ocr",
+        "content_key": key,
+        "request_fingerprint": "fingerprint-1",
+        "source": {"kind": "file", "value": "/tmp/a.pdf", "filename": "a.pdf"},
+        "model": "damaged",
+        "saved_at": "2026-07-01T00:00:00Z",
+        "artifacts": {"markdown": None, "json": None},
+    }
+    line = json.dumps(entry).encode() + b"\n"
+    damaged = damage(line)
+    assert damaged != line
+    intact = json.dumps({**entry, "model": "intact", "saved_at": "2026-06-30T00:00:00Z"}).encode()
+    index_path = tmp_path / "index.ndjson"
+    index_path.write_bytes(damaged + intact + b"\n" + damaged)
+    index = DedupeIndex(index_path, clock=FakeClock(datetime(2026, 7, 2, tzinfo=UTC)))
+
+    match = index.lookup(
+        operation=Operation.OCR,
+        content_key=key,
+        request_fingerprint="fingerprint-1",
+        window_days=30.0,
+        require_markdown=False,
+        require_json=False,
+    )
+
+    assert match is not None
+    assert match.model == "intact"
+
+
 def test_lookup_ignores_the_content_key_in_other_fields(tmp_path: Path) -> None:
     key = "url:https://example.test/a.pdf"
     entry: dict[str, JSONValue] = {

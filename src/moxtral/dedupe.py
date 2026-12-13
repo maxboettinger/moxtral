@@ -8,7 +8,7 @@ import os
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import cast
 
@@ -91,7 +91,7 @@ def _parse_saved_at(value: object) -> datetime:
     parsed = datetime.fromisoformat(normalized)
     if parsed.utcoffset() is None:
         raise ValueError("saved_at must be timezone-aware")
-    return parsed
+    return parsed.astimezone(UTC)
 
 
 def _artifact_path(value: object) -> Path | None:
@@ -124,8 +124,9 @@ def _parse_entry(
     if not stripped:
         return None
     try:
+        stripped.encode("utf-8")  # fails if lookup() had to escape an invalid byte
         raw = json.loads(stripped)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     if not isinstance(raw, dict):
         return None
@@ -150,7 +151,7 @@ def _parse_entry(
         model = entry["model"]
         if model is not None and not isinstance(model, str):
             return None
-    except (ValueError, TypeError, KeyError):
+    except (ValueError, TypeError, KeyError, OverflowError):
         return None
 
     if require_markdown and not _path_exists(markdown_path):
@@ -208,7 +209,8 @@ class DedupeIndex:
     ) -> DedupeMatch | None:
         """Return the most recent still-valid entry matching the given identity."""
         try:
-            handle = self._path.open("r", encoding="utf-8")
+            # An invalid byte must spoil only its own line. Reading bytes is slower.
+            handle = self._path.open("r", encoding="utf-8", errors="surrogateescape")
         except FileNotFoundError:
             return None
 

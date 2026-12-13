@@ -36,6 +36,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Redact known API keys in the `request` object of `--dry-run --json` records.
 - Write duplicate index entries completely when the system accepts only part of
   a write, and keep a line that was cut off from damaging the next entry.
+- Skip only the damaged line of a duplicate index instead of crashing a dry run
+  or failing the source.
 
 ## [0.5.0] - 2026-10-26
 

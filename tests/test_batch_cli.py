@@ -164,6 +164,35 @@ def test_second_identical_invocation_skips_duplicate(
     assert "0 succeeded, 0 failed, 1 skipped" in second.stderr
 
 
+@pytest.mark.parametrize(
+    "damaged_line",
+    [b"\xff\n", b'{"\\u0061":' + b"[" * 200_000 + b"\n"],
+    ids=["invalid-utf-8", "deep-nesting"],
+)
+@pytest.mark.parametrize(
+    ("arguments", "message"),
+    [((), "Skipping duplicate:"), (("--dry-run",), "Would skip (duplicate):")],
+    ids=["real-run", "dry-run"],
+)
+def test_damaged_index_line_does_not_hide_the_other_entries(
+    harness: Harness,
+    make_source: SourceFactory,
+    damaged_line: bytes,
+    arguments: tuple[str, ...],
+    message: str,
+) -> None:
+    source = make_source("sample")
+    harness.invoke(str(source))
+    index_path = harness.output_root / "index.ndjson"
+    index_path.write_bytes(damaged_line + index_path.read_bytes())
+
+    result = harness.invoke(str(source), *arguments)
+
+    assert result.exit_code == 0, result.stderr
+    assert message in result.stderr
+    assert len(harness.gateway.requests) == 1
+
+
 @pytest.mark.parametrize("flag", ["--stdout", "--json"])
 def test_failed_stdout_does_not_repeat_paid_request(
     harness: Harness, make_source: SourceFactory, monkeypatch: pytest.MonkeyPatch, flag: str
