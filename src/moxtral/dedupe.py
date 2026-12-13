@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import contextlib
+import errno
 import hashlib
 import json
 import os
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -162,6 +165,30 @@ def _resolved_path_text(path: Path | None, secrets: tuple[str, ...]) -> str | No
     return None if path is None else redact(str(path.resolve()), secrets)
 
 
+def _lock_until_closed(fd: int) -> None:
+    """Make other moxtral processes wait with their append until `fd` is closed."""
+    if sys.platform == "win32":
+        return
+    import fcntl
+
+    # Some network filesystems cannot lock. An unlocked append is better than none.
+    with contextlib.suppress(OSError):
+        fcntl.flock(fd, fcntl.LOCK_EX)
+
+
+def _append_line(fd: int, line: bytes) -> None:
+    """Append all of `line`, on a new line if an earlier append was cut off."""
+    if os.lseek(fd, 0, os.SEEK_END) > 0:
+        os.lseek(fd, -1, os.SEEK_END)
+        if os.read(fd, 1) != b"\n":
+            line = b"\n" + line
+    while line:
+        written = os.write(fd, line)
+        if written == 0:
+            raise OSError(errno.EIO, "the index entry was only partly written")
+        line = line[written:]
+
+
 class DedupeIndex:
     """Append-only NDJSON index of saved results, used to skip duplicates."""
 
@@ -250,9 +277,10 @@ class DedupeIndex:
             create_private_directories(self._path.parent)
         else:
             self._path.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(str(self._path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        fd = os.open(str(self._path), os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
         try:
-            os.write(fd, payload)
+            _lock_until_closed(fd)
+            _append_line(fd, payload)
             os.fsync(fd)
         finally:
             os.close(fd)

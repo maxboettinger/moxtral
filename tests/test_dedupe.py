@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -675,3 +676,89 @@ def test_record_creates_the_index_file_with_private_permissions(
     if os.name == "posix":
         assert index_path.parent.stat().st_mode & 0o777 == 0o700
         assert index_path.stat().st_mode & 0o777 == 0o600
+
+
+def _record_numbered(index: DedupeIndex, directory: Path, number: int) -> None:
+    index.record(
+        operation=Operation.OCR,
+        content_key=f"sha256:{number}",
+        request_fingerprint="fingerprint-1",
+        source=make_url_source(f"https://example.test/{number}"),
+        model="m",
+        saved=SavedResult(markdown=directory / f"{number}.md"),
+    )
+
+
+def _is_indexed(index: DedupeIndex, number: int) -> bool:
+    match = index.lookup(
+        operation=Operation.OCR,
+        content_key=f"sha256:{number}",
+        request_fingerprint="fingerprint-1",
+        window_days=30.0,
+        require_markdown=False,
+        require_json=False,
+    )
+    return match is not None
+
+
+def test_record_writes_the_whole_line_when_the_system_writes_less(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    index_path = tmp_path / "index.ndjson"
+    index = DedupeIndex(index_path)
+    real_write = os.write
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "write", lambda fd, data: real_write(fd, data[:7]))
+        _record_numbered(index, tmp_path, 1)
+
+    assert index_path.read_bytes().endswith(b"}\n")
+    assert _is_indexed(index, 1)
+
+
+@pytest.mark.parametrize("result_of_second_write", [OSError(errno.ENOSPC, "disk full"), 0])
+def test_incomplete_line_does_not_damage_the_next_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, result_of_second_write: OSError | int
+) -> None:
+    index_path = tmp_path / "index.ndjson"
+    index = DedupeIndex(index_path)
+    _record_numbered(index, tmp_path, 1)
+    real_write = os.write
+    calls: list[int] = []
+
+    def write_part_then_stop(fd: int, data: bytes) -> int:
+        calls.append(fd)
+        if len(calls) == 1:
+            return real_write(fd, data[:20])
+        if isinstance(result_of_second_write, OSError):
+            raise result_of_second_write
+        return result_of_second_write
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "write", write_part_then_stop)
+        with pytest.raises(OSError):
+            _record_numbered(index, tmp_path, 2)
+    assert not index_path.read_bytes().endswith(b"\n")
+    _record_numbered(index, tmp_path, 3)
+
+    assert [_is_indexed(index, number) for number in (1, 2, 3)] == [True, False, True]
+    assert len(index_path.read_bytes().splitlines()) == 3
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the index is only locked on POSIX")
+def test_concurrent_appends_keep_every_line_whole_despite_short_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    index_path = tmp_path / "index.ndjson"
+    real_write = os.write
+    monkeypatch.setattr(os, "write", lambda fd, data: real_write(fd, data[:50]))
+
+    def record(number: int) -> None:
+        # Each call opens the file itself, so threads lock each other out like processes do.
+        _record_numbered(DedupeIndex(index_path), tmp_path, number)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(record, range(40)))
+
+    keys = [json.loads(line)["content_key"] for line in index_path.read_text().splitlines()]
+    assert sorted(keys) == sorted(f"sha256:{number}" for number in range(40))
