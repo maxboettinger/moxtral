@@ -7,6 +7,8 @@ from typing import cast
 import pytest
 from conftest import CommandName, FakeSdkError, Harness, make_audio, make_pdf
 
+from moxtral.console import ConsoleBundle
+
 SourceFactory = Callable[[str], Path]
 
 
@@ -158,6 +160,26 @@ def test_second_identical_invocation_skips_duplicate(
     assert "Skipping duplicate:" in second.stderr
     assert "Existing:" in second.stderr
     assert "0 succeeded, 0 failed, 1 skipped" in second.stderr
+
+
+@pytest.mark.parametrize("flag", ["--stdout", "--json"])
+def test_failed_stdout_does_not_repeat_paid_request(
+    harness: Harness, make_source: SourceFactory, monkeypatch: pytest.MonkeyPatch, flag: str
+) -> None:
+    source = make_source("sample")
+
+    def fail_write(self: ConsoleBundle, payload: str) -> None:
+        raise BrokenPipeError("reader closed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ConsoleBundle, "write_stdout", fail_write)
+        first = harness.invoke(str(source), flag)
+
+    assert isinstance(first.exception, BrokenPipeError)
+    second = harness.invoke(str(source), flag)
+    assert second.exit_code == 0
+    assert "Skipping duplicate:" in second.stderr
+    assert len(harness.gateway.requests) == 1
 
 
 def test_force_reprocesses_and_records_a_second_index_entry(

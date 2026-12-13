@@ -509,6 +509,26 @@ class _BatchRun(Generic[RequestT]):
             self._failures += 1
             return
 
+        if not self._options.no_save and key is not None and fingerprint is not None:
+            model_value = metadata.get("model")
+            try:
+                self._index().record(
+                    operation=self._plan.operation,
+                    content_key=key,
+                    request_fingerprint=fingerprint,
+                    source=request.source,
+                    model=model_value if isinstance(model_value, str) else None,
+                    saved=saved,
+                )
+            except OSError as error:
+                if not self._options.quiet:
+                    self._context.consoles.write_stderr(
+                        safe_terminal_text(
+                            f"Warning: could not record result for duplicate detection: {error}.\n",
+                            secrets,
+                        )
+                    )
+
         if not self._options.quiet:
             for path in (saved.markdown, saved.json):
                 if path is not None:
@@ -534,25 +554,6 @@ class _BatchRun(Generic[RequestT]):
                 self._report_failure(error, source_value)
                 self._failures += 1
                 return
-        if not self._options.no_save and key is not None and fingerprint is not None:
-            model_value = metadata.get("model")
-            try:
-                self._index().record(
-                    operation=self._plan.operation,
-                    content_key=key,
-                    request_fingerprint=fingerprint,
-                    source=request.source,
-                    model=model_value if isinstance(model_value, str) else None,
-                    saved=saved,
-                )
-            except OSError as error:
-                if not self._options.quiet:
-                    self._context.consoles.write_stderr(
-                        safe_terminal_text(
-                            f"Warning: could not record result for duplicate detection: {error}.\n",
-                            secrets,
-                        )
-                    )
         self._successes += 1
 
     def run(self, sources: tuple[str, ...]) -> None:
