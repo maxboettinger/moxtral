@@ -173,10 +173,8 @@ class ResultStore:
             extensions = (".md",)
         elif output_format is OutputFormat.JSON:
             extensions = (".json",)
-        elif output_format is OutputFormat.BOTH:
-            extensions = (".md", ".json")
         else:
-            raise PersistenceError(f"Unsupported output format: {output_format!s}.")
+            extensions = (".md", ".json")
 
         contents: dict[str, bytes] = {}
         if ".md" in extensions:
