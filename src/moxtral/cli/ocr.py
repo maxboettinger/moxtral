@@ -27,13 +27,12 @@ if TYPE_CHECKING:
     from moxtral.cli.main import AppContext
 
 
+# Tests and benchmarks patch these two factories.
 def create_gateway(api_key: str) -> OcrGateway:
-    """Create the production OCR gateway."""
     return MistralGateway(api_key)
 
 
 def create_result_store() -> ResultStore:
-    """Create the production result store."""
     return ResultStore()
 
 
