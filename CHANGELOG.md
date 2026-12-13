@@ -21,6 +21,7 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Create `~/.moxtral`, its result subdirectories, and the duplicate index
   directory with mode `0700` on first write, and repair broader permissions on
   `~/.moxtral`.
+- Create `~/.moxtral` privately before saving to an `--output-dir` inside it.
 - Escape DEL and C1 control characters in saved JSON files.
 - Stop echoing unknown setting names in `config set` and `config unset`, and
   reject extra arguments on `config unset`.

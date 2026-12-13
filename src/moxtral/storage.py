@@ -139,6 +139,14 @@ def _candidate_destinations(
     return {extension: directory / f"{base_name}{extension}" for extension in extensions}
 
 
+def _is_below(path: Path, directory: Path) -> bool:
+    try:
+        return directory.resolve() in path.resolve().parents
+    except (OSError, RuntimeError):
+        # Let mkdir handle paths that could not be resolved.
+        return False
+
+
 class ResultStore:
     def __init__(
         self,
@@ -196,6 +204,10 @@ class ResultStore:
             if output_dir is None and os.name == "posix":
                 create_private_directories(destination_dir)
             else:
+                if os.name == "posix":
+                    default_base = Path("~/.moxtral").expanduser()
+                    if _is_below(destination_dir, default_base):
+                        create_private_directories(default_base)
                 destination_dir.mkdir(parents=True, exist_ok=True)
         except OSError as error:
             raise PersistenceError(

@@ -890,3 +890,43 @@ def test_denied_chmod_on_new_data_directory_keeps_the_paid_result_and_index(
     saved_dir = tmp_path / "out" if use_output_dir else tmp_path / ".moxtral" / "ocr"
     assert len(list(saved_dir.glob("*.json"))) == 1
     assert (tmp_path / ".moxtral" / "index.ndjson").read_text(encoding="utf-8").count("\n") == 1
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX directory modes")
+@pytest.mark.parametrize("deny_chmod", [False, True])
+def test_output_dir_inside_default_base_creates_base_privately(
+    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, deny_chmod: bool
+) -> None:
+    base = tmp_path / ".moxtral"
+    output = base / "custom" / "results"
+    source = make_pdf(tmp_path)
+    monkeypatch.setattr(ocr_cli, "create_result_store", ResultStore)
+    real_mkdir = Path.mkdir
+    real_chmod = Path.chmod
+    base_modes = []
+
+    def observe_mkdir(
+        path: Path, mode: int = 0o777, parents: bool = False, exist_ok: bool = False
+    ) -> None:
+        real_mkdir(path, mode=mode, parents=parents, exist_ok=exist_ok)
+        if path == base:
+            base_modes.append(path.stat().st_mode & 0o777)
+
+    def maybe_deny_chmod(path: Path, mode: int) -> None:
+        if path == base and deny_chmod:
+            raise PermissionError("chmod denied")
+        real_chmod(path, mode)
+
+    monkeypatch.setattr(Path, "mkdir", observe_mkdir)
+    monkeypatch.setattr(Path, "chmod", maybe_deny_chmod)
+    previous_umask = os.umask(0o022)
+    try:
+        result = harness.invoke(str(source), "--output-dir", str(output))
+    finally:
+        os.umask(previous_umask)
+
+    assert result.exit_code == 0, result.stderr
+    assert base_modes == [0o700]
+    assert output.stat().st_mode & 0o777 == 0o755
+    assert list(output.glob("*.json"))
+    assert (base / "index.ndjson").is_file()
