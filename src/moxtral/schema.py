@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from moxtral.formatters import RECORD_SCHEMA_VERSION
 from moxtral.models import JSONValue
 
 
@@ -9,7 +10,7 @@ def _nullable_string() -> dict[str, JSONValue]:
 
 def record_schema() -> dict[str, JSONValue]:
     """Return the JSON Schema for one NDJSON stdout record."""
-    schema_version: dict[str, JSONValue] = {"const": 1}
+    schema_version: dict[str, JSONValue] = {"const": RECORD_SCHEMA_VERSION}
     envelope: dict[str, JSONValue] = {
         "type": "object",
         "required": [
@@ -109,14 +110,31 @@ def record_schema() -> dict[str, JSONValue]:
             "existing": existing_result,
         },
     }
+    not_processed_variant: dict[str, JSONValue] = {
+        "required": ["schema_version", "status", "source", "reason"],
+        "properties": {
+            "schema_version": schema_version,
+            "status": {"const": "not_processed"},
+            "source": {"type": "string"},
+            "reason": {"enum": ["setup_error", "interrupted"]},
+        },
+    }
     summary_variant: dict[str, JSONValue] = {
-        "required": ["schema_version", "status", "succeeded", "failed", "skipped"],
+        "required": [
+            "schema_version",
+            "status",
+            "succeeded",
+            "failed",
+            "skipped",
+            "not_processed",
+        ],
         "properties": {
             "schema_version": schema_version,
             "status": {"const": "summary"},
             "succeeded": {"type": "integer", "minimum": 0},
             "failed": {"type": "integer", "minimum": 0},
             "skipped": {"type": "integer", "minimum": 0},
+            "not_processed": {"type": "integer", "minimum": 0},
         },
     }
     return {
@@ -132,6 +150,7 @@ def record_schema() -> dict[str, JSONValue]:
             error_variant,
             dry_run_variant,
             skipped_variant,
+            not_processed_variant,
             summary_variant,
         ],
     }

@@ -14,6 +14,7 @@ from moxtral.config import ConfigStore
 from moxtral.console import ConsoleBundle
 from moxtral.dedupe import DedupeIndex, DedupeMatch
 from moxtral.models import JSONValue
+from moxtral.schema import record_schema
 
 SourceFactory = Callable[[str], Path]
 
@@ -697,3 +698,177 @@ def test_failed_duplicate_check_fails_only_its_source(
         "dry_run" if flags else "ok",
     ]
     assert "Summary: 1 succeeded, 1 failed, 0 skipped." in result.stderr
+
+
+def _assert_records_match_schema(records: list[dict[str, JSONValue]]) -> None:
+    variants: dict[str, dict[str, JSONValue]] = {}
+    for variant in cast("list[dict[str, JSONValue]]", record_schema()["oneOf"]):
+        properties = cast("dict[str, dict[str, JSONValue]]", variant["properties"])
+        variants[cast(str, properties["status"]["const"])] = variant
+    for record in records:
+        variant = variants[cast(str, record["status"])]
+        properties = cast("dict[str, dict[str, JSONValue]]", variant["properties"])
+        assert set(cast("list[str]", variant["required"])) <= set(record), record
+        assert set(record) <= set(properties), record
+        assert record["schema_version"] == properties["schema_version"]["const"]
+        if "reason" in properties and "enum" in properties["reason"]:
+            assert record["reason"] in cast("list[str]", properties["reason"]["enum"])
+
+
+def _not_processed(source: Path | str, reason: str) -> dict[str, JSONValue]:
+    return {
+        "schema_version": 2,
+        "status": "not_processed",
+        "source": str(source),
+        "reason": reason,
+    }
+
+
+def _summary(
+    *, succeeded: int = 0, failed: int = 0, skipped: int = 0, not_processed: int = 0
+) -> dict[str, JSONValue]:
+    return {
+        "schema_version": 2,
+        "status": "summary",
+        "succeeded": succeeded,
+        "failed": failed,
+        "skipped": skipped,
+        "not_processed": not_processed,
+    }
+
+
+def test_completed_run_reports_zero_not_processed(
+    harness: Harness, make_source: SourceFactory
+) -> None:
+    result = harness.invoke(str(make_source("a")), "--json")
+
+    assert result.exit_code == 0, result.stderr
+    records = parse_ndjson(result.stdout)
+    _assert_records_match_schema(records)
+    assert records[-1] == _summary(succeeded=1)
+    assert "Summary: 1 succeeded, 0 failed, 0 skipped.\n" in result.stderr
+
+
+def test_setup_failure_reports_the_triggering_and_every_later_source(
+    harness: Harness, make_source: SourceFactory
+) -> None:
+    done = make_source("done")
+    harness.invoke(str(done))
+    harness.config_path.unlink()
+    first, later = make_source("first"), make_source("later")
+
+    result = harness.invoke(str(done), str(first), str(later), "--json")
+
+    assert result.exit_code == 3
+    records = parse_ndjson(result.stdout)
+    _assert_records_match_schema(records)
+    assert [record["status"] for record in records[:2]] == ["skipped", "error"]
+    assert records[1]["source"] is None
+    assert records[2:] == [
+        _not_processed(first, "setup_error"),
+        _not_processed(later, "setup_error"),
+        _summary(skipped=1, not_processed=2),
+    ]
+    assert "Summary: 0 succeeded, 0 failed, 1 skipped, 2 not processed.\n" in result.stderr
+    assert len(harness.gateway.requests) == 1
+
+
+def test_interrupt_reports_the_running_and_every_later_source(
+    harness: Harness, make_source: SourceFactory
+) -> None:
+    first, running, later = make_source("first"), make_source("running"), make_source("later")
+    harness.gateway.failures[str(running)] = KeyboardInterrupt()
+
+    result = harness.invoke(str(first), str(running), str(later), "--json")
+
+    assert result.exit_code != 0
+    records = parse_ndjson(result.stdout)
+    _assert_records_match_schema(records)
+    assert records[0]["status"] == "ok"
+    assert records[1:] == [
+        _not_processed(running, "interrupted"),
+        _not_processed(later, "interrupted"),
+        _summary(succeeded=1, not_processed=2),
+    ]
+    assert "Summary: 1 succeeded, 0 failed, 0 skipped, 2 not processed.\n" in result.stderr
+
+
+@pytest.mark.parametrize("flags", [(), ("--dry-run",)], ids=["run", "dry-run"])
+def test_interrupt_after_a_record_does_not_repeat_the_same_path(
+    harness: Harness,
+    make_source: SourceFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    flags: tuple[str, ...],
+) -> None:
+    source = make_source("same")
+    lookup = DedupeIndex.lookup
+    calls = 0
+
+    def interrupt_second(index: DedupeIndex, **arguments: Any) -> DedupeMatch | None:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise KeyboardInterrupt
+        return lookup(index, **arguments)
+
+    monkeypatch.setattr(DedupeIndex, "lookup", interrupt_second)
+    result = harness.invoke(str(source), str(source), "--json", *flags)
+
+    assert result.exit_code != 0
+    records = parse_ndjson(result.stdout)
+    _assert_records_match_schema(records)
+    assert records[0]["status"] == ("dry_run" if flags else "ok")
+    assert records[1:] == [
+        _not_processed(source, "interrupted"),
+        _summary(succeeded=1, not_processed=1),
+    ]
+
+
+def test_interrupt_while_writing_stdout_ends_the_stream(
+    harness: Harness, make_source: SourceFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, later = make_source("first"), make_source("later")
+    write = ConsoleBundle.write_stdout
+
+    def cut_off(bundle: ConsoleBundle, payload: str) -> None:
+        write(bundle, payload[:10])
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(ConsoleBundle, "write_stdout", cut_off)
+    result = harness.invoke(str(first), str(later), "--json")
+
+    assert result.exit_code != 0
+    assert len(result.stdout) == 10
+    assert "Summary: 1 succeeded, 0 failed, 0 skipped, 1 not processed.\n" in result.stderr
+    assert len(harness.gateway.requests) == 1
+
+
+def test_quiet_interrupt_still_emits_the_records_but_no_summary_line(
+    harness: Harness, make_source: SourceFactory
+) -> None:
+    running = make_source("running")
+    harness.gateway.failures[str(running)] = KeyboardInterrupt()
+
+    result = harness.invoke(str(running), "--json", "--quiet")
+
+    assert result.exit_code != 0
+    assert parse_ndjson(result.stdout) == [
+        _not_processed(running, "interrupted"),
+        _summary(not_processed=1),
+    ]
+    assert "Summary:" not in result.stderr
+
+
+def test_interrupt_redacts_a_known_key_in_a_not_processed_source(
+    harness: Harness, make_source: SourceFactory
+) -> None:
+    running = make_source("running")
+    url = "https://example.test/file.bin?token=config-secret"
+    harness.gateway.failures[str(running)] = KeyboardInterrupt()
+
+    result = harness.invoke(str(running), url, "--json")
+
+    assert "config-secret" not in result.stdout + result.stderr
+    assert parse_ndjson(result.stdout)[1]["source"] == (
+        "https://example.test/file.bin?token=[REDACTED]"
+    )

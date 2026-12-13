@@ -625,11 +625,12 @@ def test_json_skip_record_shape_and_summary_skipped_count(harness: Harness, tmp_
     assert existing["json"] == first_saved["json"]
     assert existing["model"] == "voxtral-mini-transcribe-3"
     assert records[-1] == {
-        "schema_version": 1,
+        "schema_version": 2,
         "status": "summary",
         "succeeded": 0,
         "failed": 0,
         "skipped": 1,
+        "not_processed": 0,
     }
 
 

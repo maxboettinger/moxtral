@@ -11,7 +11,7 @@ from moxtral.models import ApiResult, JSONMapping, JSONValue
 
 _TIMESTAMP_SEPARATOR = "\N{EN DASH}"
 
-RECORD_SCHEMA_VERSION = 1
+RECORD_SCHEMA_VERSION = 2
 
 
 def format_timestamp(seconds: float) -> str:
@@ -265,14 +265,27 @@ def build_skipped_record(
     }
 
 
-def build_summary_record(*, succeeded: int, failed: int, skipped: int) -> dict[str, JSONValue]:
-    """Build the final stdout record of a completed run."""
+def build_not_processed_record(*, source: str, reason: str) -> dict[str, JSONValue]:
+    """Build the stdout record for a source that an aborted run did not finish."""
+    return {
+        "schema_version": RECORD_SCHEMA_VERSION,
+        "status": "not_processed",
+        "source": source,
+        "reason": reason,
+    }
+
+
+def build_summary_record(
+    *, succeeded: int, failed: int, skipped: int, not_processed: int
+) -> dict[str, JSONValue]:
+    """Build the final stdout record of a run."""
     return {
         "schema_version": RECORD_SCHEMA_VERSION,
         "status": "summary",
         "succeeded": succeeded,
         "failed": failed,
         "skipped": skipped,
+        "not_processed": not_processed,
     }
 
 

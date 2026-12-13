@@ -8,6 +8,7 @@ from moxtral.formatters import (
     build_dry_run_record,
     build_error_record,
     build_existing_result,
+    build_not_processed_record,
     build_ok_record,
     build_skipped_record,
     build_summary_record,
@@ -49,6 +50,7 @@ def test_record_schema_declares_draft_2020_12() -> None:
         "error",
         "dry_run",
         "skipped",
+        "not_processed",
         "summary",
     }
 
@@ -76,7 +78,8 @@ def test_record_schema_required_keys_match_builders() -> None:
             source="doc.pdf",
             existing=_SAMPLE_EXISTING,
         ),
-        "summary": build_summary_record(succeeded=1, failed=0, skipped=0),
+        "not_processed": build_not_processed_record(source="doc.pdf", reason="setup_error"),
+        "summary": build_summary_record(succeeded=1, failed=0, skipped=0, not_processed=0),
     }
 
     for status, variant in _variants(record_schema()).items():
