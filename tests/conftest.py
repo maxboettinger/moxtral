@@ -1,0 +1,124 @@
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Literal, cast
+
+import pytest
+from click.testing import CliRunner, Result
+
+import moxtral.cli.ocr as ocr_cli
+import moxtral.cli.transcribe as transcribe_cli
+from moxtral.cli.main import cli
+from moxtral.config import ConfigStore
+from moxtral.models import JSONMapping, JSONValue, OcrRequest, TranscriptionRequest
+from moxtral.storage import ResultStore
+
+SAVE_TIME = datetime(2025, 1, 2, 3, 4, 5, 678901, tzinfo=UTC)
+SAVE_STAMP = "20250102T030405.678901Z"
+OCR_RESPONSE: JSONMapping = {
+    "model": "mistral-ocr-latest",
+    "pages": [
+        {
+            "index": 0,
+            "header": "Header",
+            "markdown": "# Readable OCR\n\nHello from OCR.",
+            "footer": "Footer",
+        }
+    ],
+}
+TRANSCRIPTION_RESPONSE: JSONMapping = {
+    "model": "voxtral-mini-latest",
+    "text": "Hello from audio.",
+}
+
+CommandName = Literal["ocr", "transcribe"]
+
+
+@dataclass
+class FakeGateway:
+    response: JSONMapping
+    failures: dict[str, BaseException] = field(default_factory=dict)
+    requests: list[OcrRequest | TranscriptionRequest] = field(default_factory=list)
+
+    def ocr(self, request: OcrRequest) -> JSONMapping:
+        return self._respond(request)
+
+    def transcribe(self, request: TranscriptionRequest) -> JSONMapping:
+        return self._respond(request)
+
+    def _respond(self, request: OcrRequest | TranscriptionRequest) -> JSONMapping:
+        self.requests.append(request)
+        error = self.failures.get(request.source.value)
+        if error is not None:
+            raise error
+        return self.response
+
+
+class FakeSdkError(Exception):
+    def __init__(self, status_code: int | None, secret: str) -> None:
+        super().__init__(f"private response body containing {secret}")
+        self.status_code = status_code
+        self.message = f"private SDK message containing {secret}"
+        self.body = {"detail": f"private body containing {secret}"}
+
+
+@dataclass(frozen=True)
+class Harness:
+    operation: CommandName
+    runner: CliRunner
+    config_path: Path
+    output_root: Path
+    gateway: FakeGateway
+    api_keys: list[str]
+
+    def invoke(
+        self,
+        *arguments: str,
+        env: dict[str, str] | None = None,
+    ) -> Result:
+        invocation_env = {"MISTRAL_API_KEY": ""}
+        if env is not None:
+            invocation_env.update(env)
+        return self.runner.invoke(
+            cli,
+            ["--config", str(self.config_path), self.operation, *arguments],
+            env=invocation_env,
+        )
+
+
+@pytest.fixture
+def harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: CommandName) -> Harness:
+    config_path = tmp_path / "config.toml"
+    ConfigStore(config_path).set("api-key", "config-secret")
+    output_root = tmp_path / "results"
+    module = ocr_cli if operation == "ocr" else transcribe_cli
+    gateway = FakeGateway(OCR_RESPONSE if operation == "ocr" else TRANSCRIPTION_RESPONSE)
+    api_keys: list[str] = []
+
+    def gateway_factory(api_key: str) -> FakeGateway:
+        api_keys.append(api_key)
+        return gateway
+
+    monkeypatch.setattr(module, "create_gateway", gateway_factory)
+    monkeypatch.setattr(
+        module,
+        "create_result_store",
+        lambda: ResultStore(base_dir=output_root, clock=lambda: SAVE_TIME),
+    )
+    return Harness(
+        operation=operation,
+        runner=CliRunner(),
+        config_path=config_path,
+        output_root=output_root,
+        gateway=gateway,
+        api_keys=api_keys,
+    )
+
+
+def parse_ndjson(output: str) -> list[dict[str, JSONValue]]:
+    lines = output.splitlines()
+    assert all(line == line.encode("ascii", "strict").decode("ascii") for line in lines)
+    return [cast("dict[str, JSONValue]", json.loads(line)) for line in lines]
