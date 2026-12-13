@@ -13,6 +13,7 @@ from moxtral.cli.common import (
     safe_terminal_text,
     write_debug_exception,
 )
+from moxtral.cli.options import global_options
 from moxtral.config import ConfigStore
 from moxtral.errors import EXIT_SETUP, ConfigError
 
@@ -45,10 +46,13 @@ class _ConfigReadCommand(click.Command):
         try:
             return super().parse_args(ctx, args)
         except click.UsageError:
-            raise click.UsageError("This command takes no arguments or options.", ctx) from None
+            raise click.UsageError(
+                "This command accepts only --config, --debug and --help.", ctx
+            ) from None
 
 
 @click.group(cls=_ConfigGroup, short_help="Manage CLI configuration.")
+@global_options
 def config() -> None:
     """Manage CLI configuration."""
 
@@ -109,6 +113,7 @@ def _stdin_is_terminal() -> bool:
     is_flag=True,
     help="Read the value from standard input.",
 )
+@global_options
 @click.pass_context
 def set_value(context: click.Context, name: str, read_stdin: bool) -> None:
     """Set a configuration value."""
@@ -163,6 +168,7 @@ def set_value(context: click.Context, name: str, read_stdin: bool) -> None:
 
 
 @config.command("show", cls=_ConfigReadCommand)
+@global_options
 @click.pass_obj
 def show(context: AppContext) -> None:
     """Show configuration with secrets redacted."""
@@ -184,6 +190,7 @@ def show(context: AppContext) -> None:
     context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
 )
 @click.argument("name", type=_SettingName())
+@global_options
 @click.pass_context
 def unset(context: click.Context, name: str) -> None:
     """Remove a configuration value."""
@@ -209,6 +216,7 @@ def unset(context: click.Context, name: str) -> None:
 
 
 @config.command("path", cls=_ConfigReadCommand)
+@global_options
 @click.pass_obj
 def show_path(context: AppContext) -> None:
     """Print the effective configuration path."""

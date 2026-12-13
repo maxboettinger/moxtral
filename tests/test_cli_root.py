@@ -9,7 +9,7 @@ from types import ModuleType
 
 import pytest
 from click.testing import CliRunner, _NamedTextIOWrapper
-from conftest import Harness, make_pdf
+from conftest import Harness, make_audio, make_pdf
 
 import moxtral.cli.ocr as ocr_cli
 import moxtral.cli.transcribe as transcribe_cli
@@ -65,7 +65,7 @@ def test_commands_without_api_calls_do_not_load_the_sdk(tmp_path: Path) -> None:
     audio.write_bytes(b"ID3")
     commands = [
         ["--help"],
-        ["agent", "--schema"],
+        ["agent", "--schema", "--config", "custom.toml", "--debug"],
         ["config", "show"],
         ["ocr", "--dry-run", str(document)],
         ["transcribe", "--dry-run", str(audio)],
@@ -226,3 +226,57 @@ def test_unwritable_descriptor_keeps_the_exit_code_at_interpreter_exit(
         assert result.stderr == "Error: Could not write to stdout.\n"
     if failing == ("stderr",):
         assert result.stdout == ""
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ocr",
+        "transcribe",
+        "agent",
+        "config",
+        "config show",
+        "config path",
+        "config set",
+        "config unset",
+    ],
+)
+def test_global_options_in_command_help(command: str) -> None:
+    result = CliRunner().invoke(cli, [*command.split(), "--help"])
+
+    assert result.exit_code == 0
+    assert "--config FILE" in result.stdout
+    assert "--debug " in result.stdout
+    assert "Place --debug and --config before the command." not in result.stdout
+
+
+@pytest.mark.parametrize("operation", ["ocr", "transcribe"])
+def test_batch_uses_late_config_and_debug(harness: Harness, tmp_path: Path) -> None:
+    path = tmp_path / "late.toml"
+    ConfigStore(path).set("api-key", "late-key")
+    source = make_pdf(tmp_path) if harness.operation == "ocr" else make_audio(tmp_path)
+    harness.gateway.failures[str(source)] = ValueError("late-key")
+
+    result = harness.invoke("--debug", str(source), "--config", str(path))
+
+    assert result.exit_code == 1
+    assert harness.api_keys == ["late-key"]
+    assert "Traceback" in result.stderr
+    assert "late-key" not in result.output
+
+
+@pytest.mark.parametrize("invalid", [["--format", "late-key"], ["--late-key"]])
+@pytest.mark.parametrize("config_first", [True, False])
+def test_usage_errors_redact_late_config(
+    tmp_path: Path, invalid: list[str], config_first: bool
+) -> None:
+    path = tmp_path / "late.toml"
+    ConfigStore(path).set("api-key", "late-key")
+    config = ["--config", str(path)]
+    options = config + invalid if config_first else invalid + config
+
+    result = CliRunner().invoke(cli, ["--config", "early.toml", "ocr", *options, "a.pdf"])
+
+    assert result.exit_code == 2
+    assert "late-key" not in result.output
+    assert "[REDACTED]" in result.stderr

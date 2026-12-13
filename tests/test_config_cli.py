@@ -51,7 +51,7 @@ def test_config_set_prompt_abort(
     )
 
     assert result.exit_code == exit_code
-    assert result.stderr == "Aborted!\n"
+    assert result.stderr == ("\nAborted!\n" if interrupted else "Aborted!\n")
     assert not path.exists()
 
 
@@ -507,3 +507,45 @@ def test_config_in_an_unsearchable_directory_is_a_read_error(tmp_path: Path) -> 
     assert result.stdout == f"{path}\n"
     assert show_result.exit_code == 3
     assert "Error: Could not read configuration file" in show_result.stderr
+
+
+@pytest.mark.parametrize("level", [0, 1, 2])
+def test_config_show_uses_last_path_and_debug_at_any_level(tmp_path: Path, level: int) -> None:
+    path = tmp_path / "broken.toml"
+    path.write_text("[", encoding="utf-8")
+    options = [["--config", "first.toml"], ["--config", "second.toml"], ["--config", str(path)]]
+    options[level].append("--debug")
+
+    result = CliRunner().invoke(cli, [*options[0], "config", *options[1], "show", *options[2]])
+
+    assert result.exit_code == 3
+    assert "Context: showing configuration" in result.stderr
+    assert "broken.toml" in result.stderr
+
+
+@pytest.mark.parametrize(("command", "hint"), [("set", "prompt"), ("unset", "value")])
+def test_config_rejects_positional_keys_with_global_options(
+    tmp_path: Path, command: str, hint: str
+) -> None:
+    path = tmp_path / "late.toml"
+    result = CliRunner().invoke(
+        cli, ["config", "--debug", command, "api-key", "secret", "--config", str(path)]
+    )
+
+    assert result.exit_code == 2
+    assert "secret" not in result.output
+    assert hint in result.stderr
+    assert not path.exists()
+
+
+def test_config_write_commands_accept_global_options(tmp_path: Path) -> None:
+    path = tmp_path / "late.toml"
+    options = ["--debug", "--config", str(path)]
+    runner = CliRunner()
+
+    saved = runner.invoke(cli, ["config", "set", "api-key", "--stdin", *options], input="secret")
+    assert saved.exit_code == 0
+    assert ConfigStore(path).load().api_key == "secret"
+    removed = runner.invoke(cli, ["config", "unset", *options, "api-key"])
+    assert removed.exit_code == 0
+    assert ConfigStore(path).load().api_key is None

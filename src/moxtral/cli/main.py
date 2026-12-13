@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from collections.abc import Generator
 from contextlib import contextmanager
-from dataclasses import dataclass
 from pathlib import Path
 
 import click
@@ -12,20 +11,10 @@ from moxtral.cli.agent import agent
 from moxtral.cli.common import candidate_secrets, safe_terminal_text
 from moxtral.cli.config import config
 from moxtral.cli.ocr import ocr
+from moxtral.cli.options import AppContext as AppContext
+from moxtral.cli.options import default_config_path, global_options
 from moxtral.cli.transcribe import transcribe
-from moxtral.console import ConsoleBundle, create_console_bundle
 from moxtral.errors import EXIT_INTERRUPTED
-
-
-def default_config_path() -> Path:
-    return Path("~/.moxtral/config.toml").expanduser()
-
-
-@dataclass(frozen=True, slots=True)
-class AppContext:
-    config_path: Path
-    debug: bool
-    consoles: ConsoleBundle
 
 
 class _RootGroup(click.Group):
@@ -35,20 +24,28 @@ class _RootGroup(click.Group):
     """
 
     @contextmanager
-    def _handle_cli_errors(self) -> Generator[None]:
+    def _handle_cli_errors(self, args: list[str]) -> Generator[None]:
         try:
             yield
         except (KeyboardInterrupt, click.Abort) as error:
             # Click's hidden prompt suppresses the traceback but keeps the original exception.
             original = error.__context__ if isinstance(error, click.Abort) else error
             if isinstance(original, KeyboardInterrupt):
-                click.echo("Aborted!", err=True)
+                click.echo("\nAborted!", err=True)
                 raise click.exceptions.Exit(EXIT_INTERRUPTED) from None
             raise
         except click.UsageError as error:
-            root = None if error.ctx is None else error.ctx.find_root()
-            chosen_path = None if root is None else root.params.get("config_path")
-            config_path = chosen_path or default_config_path()
+            ctx = error.ctx
+            app = ctx.find_object(AppContext) if ctx is not None else None
+            config_path = app.config_path if app else default_config_path()
+            if isinstance(error, click.NoSuchOption) and ctx is not None:
+                # Unknown flags stop Click before even eager option callbacks run.
+                probe = click.Context(
+                    ctx.command, ignore_unknown_options=True, resilient_parsing=True
+                )
+                options, _, _ = ctx.command.make_parser(probe).parse_args(args)
+                if "config_path" in options:
+                    config_path = Path(options["config_path"])
             message = error.format_message()
             safe_message = safe_terminal_text(message, candidate_secrets(config_path))
             if safe_message == message:
@@ -62,11 +59,11 @@ class _RootGroup(click.Group):
         parent: click.Context | None = None,
         **extra: object,
     ) -> click.Context:
-        with self._handle_cli_errors():
+        with self._handle_cli_errors(args.copy()):
             return super().make_context(info_name, args, parent, **extra)
 
     def invoke(self, ctx: click.Context) -> object:
-        with self._handle_cli_errors():
+        with self._handle_cli_errors(ctx.args):
             return super().invoke(ctx)
 
 
@@ -79,23 +76,9 @@ class _RootGroup(click.Group):
     ),
 )
 @click.version_option(version=__version__)
-@click.option("--debug", is_flag=True, help="Show detailed error information.")
-@click.option(
-    "--config",
-    "config_path",
-    type=click.Path(path_type=Path, dir_okay=False),
-    default=default_config_path,
-    show_default="~/.moxtral/config.toml",
-    help="Path to the configuration file.",
-)
-@click.pass_context
-def cli(ctx: click.Context, debug: bool, config_path: Path) -> None:
+@global_options
+def cli() -> None:
     """Work with Mistral OCR and audio transcription."""
-    ctx.obj = AppContext(
-        config_path=config_path,
-        debug=debug,
-        consoles=create_console_bundle(),
-    )
 
 
 cli.add_command(agent)

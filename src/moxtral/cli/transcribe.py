@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, cast
 
 import click
 
+from moxtral.cli.options import global_options
 from moxtral.cli.runner import (
     BatchPlan,
     batch_options,
@@ -53,7 +54,7 @@ def create_result_store() -> ResultStore:
     "  1  At least one source failed.\n"
     "  2  Usage error.\n"
     "  3  Setup failed, such as a missing API key or unreadable config.\n\n"
-    "Place --debug and --config before the command.",
+    "Use --debug and --config before or after the command.",
 )
 @click.argument("sources", metavar="SOURCE...", nargs=-1, required=True)
 @click.option(
@@ -93,6 +94,7 @@ def create_result_store() -> ResultStore:
     ),
 )
 @batch_options(stdout_help="Also write transcription Markdown to standard output.")
+@global_options
 @click.pass_obj
 def transcribe(
     context: AppContext,
