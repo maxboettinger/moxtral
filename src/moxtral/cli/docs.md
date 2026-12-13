@@ -21,10 +21,9 @@ This is the top of the dependency graph: command modules import
 `create_gateway` so commands that never call the API avoid paying the SDK import
 cost. They build the request and hand everything else, including the duplicate
 check, to the shared `runner.py` batch loop, which assembles the
-request, duplicate-check, service, client, and storage flow. Batch commands and
-`agent` write stdout and stderr through the [`ConsoleBundle`](../console.py)
-held on the shared `AppContext`; `config` subcommands write their plain
-messages, TOML, and path to stdout directly with `click.echo`. The
+request, duplicate-check, service, client, and storage flow. Batch commands,
+`agent`, and `config` write their results through the
+[`ConsoleBundle`](../console.py) held on the shared `AppContext`. The
 `create_gateway` / `create_result_store` factory functions in `ocr.py` and
 `transcribe.py` are the seams tests patch to inject fakes.
 

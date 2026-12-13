@@ -43,8 +43,7 @@ def test_config_set_stdin_and_show_redact_api_key(tmp_path: Path) -> None:
     assert set_result.exit_code == 0
     assert secret not in set_result.output
     assert show_result.exit_code == 0
-    assert "config_version = 1" in show_result.output
-    assert "********" in show_result.output
+    assert show_result.stdout_bytes == b'config_version = 1\napi_key = "********"\n'
     assert secret not in show_result.output
 
 
@@ -187,7 +186,27 @@ def test_config_path_prints_effective_path(tmp_path: Path) -> None:
     )
 
     assert result.exit_code == 0
-    assert result.output.strip() == str(path)
+    assert result.stdout_bytes == (str(path) + "\n").encode()
+
+
+def test_config_path_redacts_the_configured_key(tmp_path: Path) -> None:
+    secret = "sk-key-in-path"
+    path = tmp_path / f"{secret}.toml"
+    ConfigStore(path).set("api-key", secret)
+
+    result = CliRunner().invoke(cli, ["--config", str(path), "config", "path"])
+
+    assert result.exit_code == 0
+    assert result.stdout == f"{tmp_path / '[REDACTED].toml'}\n"
+
+
+def test_config_path_strips_terminal_controls(tmp_path: Path) -> None:
+    path = tmp_path / "\x1b[31mcustom.toml"
+
+    result = CliRunner().invoke(cli, ["--config", str(path), "config", "path"], color=True)
+
+    assert result.exit_code == 0
+    assert result.stdout == f"{tmp_path / 'custom.toml'}\n"
 
 
 def test_config_errors_are_clean_click_errors(tmp_path: Path) -> None:

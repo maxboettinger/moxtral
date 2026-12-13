@@ -79,10 +79,9 @@ messages so untrusted exception text never leaks; raw detail appears only under
 **2. stdout vs stderr discipline.** stdout carries *only* pipe-friendly results
 (rendered Markdown with `--stdout`, or NDJSON records with `--json`, which are
 mutually exclusive). All progress, saved-path notices, errors, and the run
-summary go to stderr (`--quiet` suppresses the non-error lines). Batch commands
-and `agent` write through `ConsoleBundle` (`write_stdout`/`write_stderr`), which
-sanitizes on the way out; `config` subcommands write their plain messages, TOML,
-and path to stdout with `click.echo`. NDJSON is serialized with
+summary go to stderr (`--quiet` suppresses the non-error lines). Batch commands, `agent`,
+and `config` write their results through `ConsoleBundle`
+(`write_stdout`/`write_stderr`), which sanitizes on the way out. NDJSON is serialized with
 `ensure_ascii=True` (`serialize_ndjson`), so sanitization is a no-op on it and
 control-character injection is impossible.
 

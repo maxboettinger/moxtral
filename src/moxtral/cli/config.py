@@ -147,7 +147,7 @@ def set_value(context: click.Context, name: str, read_stdin: bool) -> None:
             debug_context=f"setting configuration {name}",
         )
 
-    click.echo("Configuration updated.")
+    app_context.consoles.write_stdout("Configuration updated.\n")
 
 
 @config.command("show", cls=_ConfigReadCommand)
@@ -164,7 +164,7 @@ def show(context: AppContext) -> None:
             debug_context="showing configuration",
         )
 
-    click.echo(tomli_w.dumps(values), nl=False)
+    context.consoles.write_stdout(tomli_w.dumps(values))
 
 
 @config.command(
@@ -191,13 +191,14 @@ def unset(context: click.Context, name: str) -> None:
         )
 
     if removed:
-        click.echo(f"{name} removed.")
+        app_context.consoles.write_stdout(f"{name} removed.\n")
     else:
-        click.echo(f"{name} already absent.")
+        app_context.consoles.write_stdout(f"{name} already absent.\n")
 
 
 @config.command("path", cls=_ConfigReadCommand)
 @click.pass_obj
 def show_path(context: AppContext) -> None:
     """Print the effective configuration path."""
-    click.echo(context.config_path)
+    path = safe_terminal_text(str(context.config_path), candidate_secrets(context))
+    context.consoles.write_stdout(f"{path}\n")
