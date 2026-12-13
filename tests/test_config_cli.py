@@ -70,6 +70,36 @@ def test_config_set_prompt_rejects_blank_key(
     assert not path.exists()
 
 
+def test_config_set_requires_stdin_flag_for_piped_input(tmp_path: Path) -> None:
+    path = tmp_path / "config.toml"
+    piped_input = BytesIO(b"piped-key\npiped-key\n")
+
+    result = CliRunner().invoke(
+        cli, ["--config", str(path), "config", "set", "api-key"], input=piped_input
+    )
+
+    assert result.exit_code == 2
+    assert result.stdout == ""
+    assert "moxtral config set api-key --stdin" in result.stderr
+    assert piped_input.tell() == 0
+    assert not path.exists()
+
+
+def test_config_set_requires_stdin_flag_when_stdin_is_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "config.toml"
+    monkeypatch.setattr(config_cli.sys, "stdin", None)
+    monkeypatch.setattr(config_cli.click, "prompt", lambda *args, **kwargs: "prompt-secret")
+
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["--config", str(path), "config", "set", "api-key"])
+
+    assert exit_info.value.code == 2
+    assert "moxtral config set api-key --stdin" in capsys.readouterr().err
+    assert not path.exists()
+
+
 def test_config_set_stdin_and_show_redact_api_key(tmp_path: Path) -> None:
     path = tmp_path / "config.toml"
     secret = "stdin-secret"

@@ -92,7 +92,7 @@ def _raise_config_error(
 
 
 def _stdin_is_terminal() -> bool:
-    return bool(sys.stdin.isatty())
+    return sys.stdin is not None and bool(sys.stdin.isatty())
 
 
 @config.command(
@@ -134,6 +134,11 @@ def set_value(context: click.Context, name: str, read_stdin: bool) -> None:
         if "\r" in value or "\n" in value:
             raise click.ClickException("Standard input must contain a single line.")
     else:
+        if not _stdin_is_terminal():
+            raise click.UsageError(
+                "Standard input is not a terminal. Use `moxtral config set api-key --stdin`.",
+                ctx=context,
+            )
         value = click.prompt(
             "API key",
             hide_input=True,
