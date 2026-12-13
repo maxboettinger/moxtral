@@ -111,15 +111,17 @@ same shape as `existing` above):
 
 Not processed (a setup failure or Ctrl-C ended the run; one record per source
 without an outcome, in input order, before the summary). `reason` is
-`setup_error` or `interrupted`. A source that was running at Ctrl-C is
-`not_processed` with `interrupted` and may have been billed. A rerun skips it
-if its result was already saved:
+`setup_error` or `interrupted`. Ctrl-C during an API call makes that source
+`not_processed` with `interrupted`; it may have been billed. Ctrl-C after the
+result arrived waits until the result is saved, indexed, and reported, so a
+rerun skips it. A record and its count are written together, and Ctrl-C during
+the final records waits until they are written. A second Ctrl-C stops at once:
 
     {"schema_version":2,"status":"not_processed","source":"b.pdf","reason":"interrupted"}
 
 Final record of a run, also after a setup failure or Ctrl-C. It is missing
-after a closed pipe, a failed write to stdout, or Ctrl-C during a write to
-stdout (the stream ends there, and no `not_processed` records follow). Under
+after a closed pipe, a failed write to stdout, or a second Ctrl-C during a write
+to stdout (the stream ends there, and no `not_processed` records follow). Under
 `--dry-run`, would-be duplicates count under `skipped`. `not_processed` is
 always present and is `0` for a completed run:
 

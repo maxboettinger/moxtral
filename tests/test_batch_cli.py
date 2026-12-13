@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import errno
 import os
+import signal
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
@@ -10,6 +11,7 @@ import pytest
 from click.testing import _NamedTextIOWrapper
 from conftest import CommandName, FakeSdkError, Harness, make_audio, make_pdf, parse_ndjson
 
+import moxtral.cli.runner as runner
 from moxtral.config import ConfigStore
 from moxtral.console import ConsoleBundle
 from moxtral.dedupe import DedupeIndex, DedupeMatch
@@ -1115,3 +1117,156 @@ def test_missing_data_folder_is_created(
 
     assert result.exit_code == 0, result.stderr
     assert (harness.output_root / "index.ndjson").is_file()
+
+
+def _ctrl_c_then(function: Callable[..., Any]) -> Callable[..., Any]:
+    """Wrap `function` so that a real SIGINT arrives right before it runs, once."""
+    pressed = False
+
+    def wrapper(*arguments: Any, **keywords: Any) -> Any:
+        nonlocal pressed
+        if not pressed:
+            pressed = True
+            signal.raise_signal(signal.SIGINT)
+        return function(*arguments, **keywords)
+
+    return wrapper
+
+
+def _assert_summary_matches_records(
+    records: list[dict[str, JSONValue]], sources: list[Path]
+) -> None:
+    counts = {"succeeded": 0, "failed": 0, "skipped": 0, "not_processed": 0}
+    seen: list[JSONValue] = []
+    for record in records[:-1]:
+        status = record["status"]
+        if status == "error" and record["source"] is None:
+            continue
+        seen.append(record["source"])
+        if status in ("ok", "dry_run"):
+            counts["skipped" if "duplicate" in record else "succeeded"] += 1
+        elif status == "error":
+            counts["failed"] += 1
+        else:
+            counts[cast(str, status)] += 1
+    assert seen == [str(source) for source in sources]
+    assert records[-1] == _summary(**counts)
+
+
+@pytest.mark.parametrize(
+    "target",
+    [(ResultStore, "save"), (DedupeIndex, "record")],
+    ids=["save", "index"],
+)
+def test_ctrl_c_after_the_paid_call_still_saves_and_indexes_the_result(
+    harness: Harness,
+    make_source: SourceFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    target: tuple[type, str],
+) -> None:
+    paid, later = make_source("paid"), make_source("later")
+    owner, name = target
+    with monkeypatch.context() as patch:
+        patch.setattr(owner, name, _ctrl_c_then(getattr(owner, name)))
+        result = harness.invoke(str(paid), str(later), "--json")
+
+    assert result.exit_code == 130
+    records = parse_ndjson(result.stdout)
+    _assert_records_match_schema(records)
+    assert records[0]["status"] == "ok"
+    assert records[1:] == [
+        _not_processed(later, "interrupted"),
+        _summary(succeeded=1, not_processed=1),
+    ]
+    assert [request.source.path for request in harness.gateway.requests] == [paid]
+    rerun = harness.invoke(str(paid))
+    assert "Skipping duplicate:" in rerun.stderr
+    assert len(harness.gateway.requests) == 1
+
+
+def test_ctrl_c_during_the_paid_call_stops_the_run_at_once(
+    harness: Harness, make_source: SourceFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    running, later = make_source("running"), make_source("later")
+    respond = harness.gateway._respond
+    monkeypatch.setattr(harness.gateway, "_respond", _ctrl_c_then(respond))
+
+    result = harness.invoke(str(running), str(later), "--json")
+
+    assert result.exit_code == 130
+    assert harness.gateway.requests == []
+    assert parse_ndjson(result.stdout) == [
+        _not_processed(running, "interrupted"),
+        _not_processed(later, "interrupted"),
+        _summary(not_processed=2),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("builder", "flags", "prepare"),
+    [
+        ("build_error_record", (), "fail"),
+        ("build_ok_record", (), "none"),
+        ("build_skipped_record", (), "save"),
+        ("build_dry_run_record", ("--dry-run",), "none"),
+        ("build_dry_run_record", ("--dry-run",), "save"),
+    ],
+    ids=["error", "ok", "skipped", "dry-run", "dry-run-skip"],
+)
+def test_ctrl_c_before_a_record_keeps_the_summary_and_the_records_in_step(
+    harness: Harness,
+    make_source: SourceFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    builder: str,
+    flags: tuple[str, ...],
+    prepare: str,
+) -> None:
+    first, later = make_source("first"), make_source("later")
+    if prepare == "save":
+        harness.invoke(str(first))
+    if prepare == "fail":
+        harness.gateway.failures[str(first)] = FakeSdkError(500, "nothing")
+    monkeypatch.setattr(runner, builder, _ctrl_c_then(getattr(runner, builder)))
+
+    result = harness.invoke(str(first), str(later), "--json", *flags)
+
+    assert result.exit_code == 130
+    records = parse_ndjson(result.stdout)
+    _assert_records_match_schema(records)
+    _assert_summary_matches_records(records, [first, later])
+
+
+@pytest.mark.parametrize("builder", ["build_not_processed_record", "build_summary_record"])
+def test_ctrl_c_during_the_final_records_still_writes_them(
+    harness: Harness,
+    make_source: SourceFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    builder: str,
+) -> None:
+    first, running, later = make_source("first"), make_source("running"), make_source("later")
+    harness.gateway.failures[str(running)] = KeyboardInterrupt()
+    monkeypatch.setattr(runner, builder, _ctrl_c_then(getattr(runner, builder)))
+
+    result = harness.invoke(str(first), str(running), str(later), "--json")
+
+    assert result.exit_code == 130
+    records = parse_ndjson(result.stdout)
+    assert records[1:] == [
+        _not_processed(running, "interrupted"),
+        _not_processed(later, "interrupted"),
+        _summary(succeeded=1, not_processed=2),
+    ]
+    assert "Summary: 1 succeeded, 0 failed, 0 skipped, 2 not processed.\n" in result.stderr
+
+
+def test_ctrl_c_during_the_summary_of_a_complete_run_still_writes_it(
+    harness: Harness, make_source: SourceFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = make_source("sample")
+    builder = runner.build_summary_record
+    monkeypatch.setattr(runner, "build_summary_record", _ctrl_c_then(builder))
+
+    result = harness.invoke(str(source), "--json")
+
+    assert result.exit_code == 130
+    assert parse_ndjson(result.stdout)[-1] == _summary(succeeded=1)

@@ -289,10 +289,12 @@ stable error codes (`input_error`, `config_error`, `api_error`,
 `persistence_error`, `unexpected_error`), and a run ends with a
 `status: "summary"` record. After a setup failure or Ctrl-C, one
 `status: "not_processed"` record per source without an outcome comes first, with
-reason `setup_error` or `interrupted`. A source that was running at Ctrl-C may
-have been billed. A rerun skips it if its result was already saved. The summary
-is missing after a closed pipe, a failed write to stdout, or Ctrl-C during a
-write to stdout. Every record has `schema_version` 2; the saved envelope keeps
+reason `setup_error` or `interrupted`. A source whose API call Ctrl-C ended may
+have been billed. Ctrl-C after the result arrived waits until the result is
+saved, indexed, and reported, so a rerun skips it; Ctrl-C during the final
+records waits until they are written; a second Ctrl-C stops at once. The summary
+is missing after a closed pipe, a failed write to stdout, or a second Ctrl-C
+during a write to stdout. Every record has `schema_version` 2; the saved envelope keeps
 `schema_version` 1. Output is ASCII-encoded, so it is immune to
 terminal-control injection and always parses. Stderr lines are for humans and
 are not a stable format; scripts and agents should parse stdout only:

@@ -45,6 +45,7 @@ Strict layering, dependencies point inward. The request flow:
 | `cli/ocr.py`, `cli/transcribe.py`, `cli/config.py`, `cli/agent.py` | Click commands (`agent` prints the packaged guide/schema). |
 | `cli/runner.py` | Shared options (`batch_options`), `validate_options`, and batch loop: per-source errors, lazy runtime, save, index before stdout, Markdown/NDJSON stdout, `--quiet`/`--no-save`/`--dry-run`, `not_processed` records after an abort, exit codes. |
 | `cli/common.py` | Shared secret handling, error reporting, redaction. |
+| `cli/interrupts.py` | `deferred_interrupt()`: holds back Ctrl-C until a block ends; a second Ctrl-C raises at once. |
 | `schema.py` | JSON Schema for the `--json` NDJSON records (`moxtral agent --schema`). |
 | `models.py` | SDK-independent request/result types + `*_request_factory` validation. |
 | `services/` | `OcrService` / `TranscriptionService` behind `*Gateway` protocols. |
@@ -86,9 +87,13 @@ summary go to stderr (`--quiet` suppresses the non-error lines). Batch commands,
 and `config` write their results through `ConsoleBundle`
 (`write_stdout`/`write_stderr`), which sanitizes on the way out. NDJSON is serialized with
 `ensure_ascii=True` (`serialize_ndjson`), so sanitization is a no-op on it and
-control-character injection is impossible. If Ctrl-C hits while a record is
-written to stdout, `_BatchRun` stops writing records, because a further record
-after a cut-off line would not parse.
+control-character injection is impossible. `cli/interrupts.deferred_interrupt()`
+holds back the first Ctrl-C from the moment a paid result arrives until it is
+saved, indexed, and reported, while a source's outcome and its stdout payloads
+are committed (`_BatchRun._commit`), and while `_finish()` writes; a second
+Ctrl-C raises at once. If it hits while a record is written to stdout,
+`_BatchRun` stops writing records, because a further record after a cut-off line
+would not parse.
 
 **Stable machine contract.** The NDJSON record shapes (record builders in
 `formatters.py` + `schema.py`), the error codes (`errors.error_code`), and the
@@ -124,8 +129,8 @@ setup failure; Ctrl-C exits `EXIT_INTERRUPTED`; skips count toward neither
 successes nor failures; `config` subcommands exit 3 on a broken config). After a
 setup failure or Ctrl-C, `_finish()` writes one `not_processed` record per
 source without an outcome, then the summary, so the summary exists after an
-abort. It is missing only after a closed pipe, a failed write, or a cut-off
-stdout write. New request options are added to the `*_request_factory`
+abort. It is missing only after a closed pipe, a failed write, or a stdout write
+cut off by a second Ctrl-C. New request options are added to the `*_request_factory`
 validators in `models.py` and echoed into `*_request_metadata()` so they land in
 the saved JSON envelope, the NDJSON records, and `--dry-run` output.
 

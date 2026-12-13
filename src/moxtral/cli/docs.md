@@ -93,11 +93,17 @@ reported and counted while the loop continues. A setup failure raises the
 internal `_SetupFailedError`; Ctrl-C raises `KeyboardInterrupt`. Both stop the
 loop, and `_finish()` then writes one `status: "not_processed"` record per source
 without an outcome (reason `setup_error` or `interrupted`) and the summary.
-`_BatchRun` counts outcomes in `_settle()`; the sources after the first
-`_settled` ones are the unfinished ones. The batch exits with
+`_BatchRun` builds and serializes a source's records first, then `_commit()`
+appends its outcome to `_outcomes` and writes the records inside
+`interrupts.deferred_interrupt()`, so the counts and the records always agree;
+the sources after the first `len(_outcomes)` ones are the unfinished ones. The
+same deferral covers a paid result from `service.run` until it is saved,
+indexed, and reported (`_keep_result()`), and all of `_finish()`. A Ctrl-C in
+such a block raises `KeyboardInterrupt` at its end; a second one raises at once.
+A Ctrl-C during the API call still stops the run at once. The batch exits with
 `SystemExit(EXIT_SETUP)` (3) after a setup failure, and Ctrl-C ends in exit 130.
-If Ctrl-C hits during a write to stdout (`_stdout_cut`), `_finish()` writes no
-further record. A final `Summary: N succeeded, M failed, K skipped.` prints to
+If a second Ctrl-C hits during a write to stdout (`_stdout_cut`), `_finish()`
+writes no further record. A final `Summary: N succeeded, M failed, K skipped.` prints to
 stderr, plus `, J not processed` after an abort (with a matching
 `status: "summary"` record, whose `not_processed` field is always present, under
 `--json`), and any source failure raises `SystemExit(EXIT_FAILURE)` (1); skips

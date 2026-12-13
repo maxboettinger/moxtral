@@ -34,9 +34,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Report each source that a setup failure or Ctrl-C left without an outcome as a
   `not_processed` record, with reason `setup_error` or `interrupted`. A source
-  that was running at Ctrl-C may have been billed. A rerun skips it if its
-  result was already saved. If Ctrl-C hits while a record is written to stdout,
-  the stream ends there, with no further record and no summary.
+  whose API call Ctrl-C ended may have been billed. Ctrl-C after the result
+  arrived waits until the result is saved, indexed, and reported, so a rerun
+  skips it. Ctrl-C while a record or the final records are written waits until
+  they are written, so the counts match the records. A second Ctrl-C stops at
+  once; if it hits while a record is written to stdout, the stream ends there,
+  with no further record and no summary.
 - Copy the saved files that `--format` selects into `--output-dir` when a
   duplicate is skipped, without an API call. A regular file of that name with the
   same content counts as the copy. Other content, a symlink, or another file type
