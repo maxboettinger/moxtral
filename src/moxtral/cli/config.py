@@ -88,7 +88,10 @@ def set_value(context: click.Context, name: str, read_stdin: bool) -> None:
     app_context = cast("AppContext", context.obj)
     if read_stdin:
         if _stdin_is_terminal():
-            app_context.consoles.write_stderr("Reading API key from stdin; finish with Ctrl-D.\n")
+            end_input = "Ctrl-Z followed by Enter" if sys.platform == "win32" else "Ctrl-D"
+            app_context.consoles.write_stderr(
+                f"Reading API key from stdin; finish with {end_input}.\n"
+            )
         try:
             value = sys.stdin.read().rstrip("\r\n")
         except UnicodeError as error:

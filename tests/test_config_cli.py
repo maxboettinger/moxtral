@@ -318,17 +318,20 @@ def test_config_help_still_shows_the_supported_name(tmp_path: Path, command: str
     assert "{api-key}" in result.output
 
 
-_STDIN_HINT = "Reading API key from stdin; finish with Ctrl-D.\n"
-
-
 @pytest.mark.parametrize("is_terminal", [True, False])
+@pytest.mark.parametrize(
+    "platform,ending", [("win32", "Ctrl-Z followed by Enter"), ("linux", "Ctrl-D")]
+)
 def test_config_set_stdin_says_it_is_waiting_only_on_a_terminal(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     is_terminal: bool,
+    platform: str,
+    ending: str,
 ) -> None:
     path = tmp_path / "config.toml"
     monkeypatch.setattr(config_cli, "_stdin_is_terminal", lambda: is_terminal)
+    monkeypatch.setattr(config_cli.sys, "platform", platform)
 
     result = CliRunner().invoke(
         cli,
@@ -337,7 +340,9 @@ def test_config_set_stdin_says_it_is_waiting_only_on_a_terminal(
     )
 
     assert result.exit_code == 0
-    assert result.stderr == (_STDIN_HINT if is_terminal else "")
+    assert result.stderr == (
+        f"Reading API key from stdin; finish with {ending}.\n" if is_terminal else ""
+    )
     assert result.stdout == "Configuration updated.\n"
 
 
