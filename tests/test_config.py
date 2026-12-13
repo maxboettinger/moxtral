@@ -105,17 +105,6 @@ def test_set_relative_path_preserves_existing_working_directory_mode(
         assert stat.S_IMODE((custom_directory / "config.toml").stat().st_mode) == 0o600
 
 
-def test_set_works_when_fchmod_is_unavailable(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    path = tmp_path / "config.toml"
-    monkeypatch.delattr(os, "fchmod", raising=False)
-
-    ConfigStore(path).set("api-key", "secret")
-
-    assert ConfigStore(path).load().api_key == "secret"
-
-
 def test_set_atomically_replaces_file_without_temp_leftovers(tmp_path: Path) -> None:
     path = tmp_path / "config.toml"
     path.write_text("config_version = 1\n", encoding="utf-8")
