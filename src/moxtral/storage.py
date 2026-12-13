@@ -165,6 +165,36 @@ class ResultStore:
     def base_dir(self) -> Path:
         return self._base_dir
 
+    def _create_directory(self, operation: Operation, output_dir: Path | None) -> Path:
+        directory = output_dir or (
+            self._base_dir / ("ocr" if operation is Operation.OCR else "transcriptions")
+        )
+        try:
+            if output_dir is None and os.name == "posix":
+                create_private_directories(directory)
+            else:
+                if os.name == "posix":
+                    default_base = Path("~/.moxtral").expanduser()
+                    if _is_within(directory, default_base):
+                        create_private_directories(default_base)
+                directory.mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            raise PersistenceError(
+                f"Could not create result directory '{directory}': {error}."
+            ) from error
+        return directory
+
+    def prepare(self, operation: Operation, output_dir: Path | None = None) -> None:
+        """Create the result directory and prove that it takes files.
+
+        Call this before a paid request, so that a bad directory costs nothing.
+        """
+        directory = self._create_directory(operation, output_dir)
+        try:
+            _write_temp_file(b"", directory).unlink()
+        except OSError as error:
+            raise PersistenceError(f"Could not save results in '{directory}': {error}.") from error
+
     def save(
         self,
         result: ApiResult,
@@ -200,22 +230,7 @@ class ResultStore:
             except (TypeError, ValueError, UnicodeError) as error:
                 raise PersistenceError(f"Could not serialize result JSON: {error}.") from error
 
-        destination_dir = output_dir or (
-            self._base_dir / ("ocr" if result.operation is Operation.OCR else "transcriptions")
-        )
-        try:
-            if output_dir is None and os.name == "posix":
-                create_private_directories(destination_dir)
-            else:
-                if os.name == "posix":
-                    default_base = Path("~/.moxtral").expanduser()
-                    if _is_within(destination_dir, default_base):
-                        create_private_directories(default_base)
-                destination_dir.mkdir(parents=True, exist_ok=True)
-        except OSError as error:
-            raise PersistenceError(
-                f"Could not create result directory '{destination_dir}': {error}."
-            ) from error
+        destination_dir = self._create_directory(result.operation, output_dir)
 
         name_max = _name_max(destination_dir)
         temps: dict[str, Path] = {}

@@ -43,6 +43,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Print a stderr note when a duplicate skip ignores `--output-dir`.
 - Show root `--debug` before the subcommand in error hints, point HTTP 4xx
   errors at `--debug`, and clarify command `--help` text and examples.
+- Check that the result directory takes files before the API call, so a dangling
+  `--output-dir` symlink or a read-only directory no longer loses a paid result.
 - Keep known API keys out of the duplicate index. A key in a source URL or
   model name is redacted, and such a URL is matched by its hash.
   A result saved to a path that contains a key is not indexed, and a warning

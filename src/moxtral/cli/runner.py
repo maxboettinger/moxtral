@@ -279,6 +279,7 @@ class _BatchRun(Generic[RequestT]):
         self._failures = 0
         self._skipped = 0
         self._wrote_document = False
+        self._store_is_ready = False
         self._runtime: _Runtime[RequestT] | None = None
         self._potential_secrets: tuple[str, ...] | None = None
         self._store_instance: ResultStore | None = None
@@ -510,6 +511,9 @@ class _BatchRun(Generic[RequestT]):
         if not self._options.quiet:
             self._context.consoles.write_stderr(f"Processing: {safe_source_value}\n")
         try:
+            if not self._options.no_save and not self._store_is_ready:
+                self._store().prepare(self._plan.operation, self._options.output_dir)
+                self._store_is_ready = True
             result = runtime.service.run(request)
             safe_result = redact_result(result, secrets)
             markdown = safe_terminal_text(

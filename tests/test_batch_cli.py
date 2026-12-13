@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import errno
+import os
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
@@ -74,6 +75,41 @@ def test_custom_output_directory_is_used(
     assert not saved_dir.exists()
 
 
+def _dangling_symlink(tmp_path: Path) -> Path:
+    link = tmp_path / "unmounted-disk"
+    link.symlink_to(tmp_path / "missing-target")
+    return link
+
+
+def _read_only_directory(tmp_path: Path) -> Path:
+    directory = tmp_path / "read-only"
+    directory.mkdir(mode=0o500)
+    return directory
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX symlinks and directory modes")
+@pytest.mark.parametrize("make_output_dir", [_dangling_symlink, _read_only_directory])
+def test_unusable_output_directory_fails_before_the_paid_request(
+    harness: Harness,
+    make_source: SourceFactory,
+    tmp_path: Path,
+    make_output_dir: Callable[[Path], Path],
+) -> None:
+    if os.geteuid() == 0:
+        pytest.skip("root can write to a read-only directory")
+    source = make_source("sample")
+    output_dir = make_output_dir(tmp_path)
+
+    result = harness.invoke(str(source), "--output-dir", str(output_dir), "--json")
+
+    assert result.exit_code == 1
+    assert harness.gateway.requests == []
+    error = cast("dict[str, JSONValue]", parse_ndjson(result.stdout)[0]["error"])
+    assert error["code"] == "persistence_error"
+    assert str(output_dir) in result.stderr
+    assert not (tmp_path / "missing-target").exists()
+
+
 def test_keyboard_interrupt_aborts_and_does_not_process_later_sources(
     harness: Harness,
     make_source: SourceFactory,
@@ -88,7 +124,7 @@ def test_keyboard_interrupt_aborts_and_does_not_process_later_sources(
     assert result.exit_code != 0
     assert "Aborted!" in result.stderr
     assert [request.source.path for request in harness.gateway.requests] == [first]
-    assert not saved_dir.exists()
+    assert list(saved_dir.iterdir()) == []
 
 
 def test_multiple_stdout_documents_have_one_separator_between_successes(
