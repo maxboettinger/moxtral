@@ -38,6 +38,9 @@ class FakeSdkError(Exception):
         self.raw_response = FakeResponse(raw_status_code) if raw_status_code is not None else None
 
 
+_DEBUG_HINT = " Run 'moxtral --debug <command> ...' to see the API response."
+
+
 @pytest.mark.parametrize(
     ("status_code", "expected"),
     [
@@ -47,8 +50,11 @@ class FakeSdkError(Exception):
             "Permission denied. Check your Mistral API key and account permissions.",
         ),
         (429, "Mistral rate limit reached. Wait and retry the request."),
-        (422, "Invalid API request. Check the supplied options and try again."),
-        (404, "Mistral rejected the request (HTTP 404)."),
+        (422, "Invalid API request. Check the supplied options and try again." + _DEBUG_HINT),
+        (400, "Mistral rejected the request (HTTP 400)." + _DEBUG_HINT),
+        (404, "Mistral rejected the request (HTTP 404)." + _DEBUG_HINT),
+        (413, "Mistral rejected the request (HTTP 413)." + _DEBUG_HINT),
+        (418, "Mistral rejected the request (HTTP 418)." + _DEBUG_HINT),
         (503, "Mistral server error (HTTP 503). Wait and retry the request."),
     ],
 )
@@ -113,7 +119,10 @@ def test_translate_exception_hides_unknown_exception_details() -> None:
     translated = translate_exception(RuntimeError("response body with credentials"))
 
     assert type(translated) is MoxtralError
-    assert str(translated) == "Unexpected failure. Run again with --debug for details."
+    assert str(translated) == (
+        "Unexpected failure. Run again with 'moxtral --debug <command> ...' for details."
+    )
+    assert errors_module.error_code(translated) == "unexpected_error"
     assert "credentials" not in str(translated)
 
 

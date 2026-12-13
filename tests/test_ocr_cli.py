@@ -1,123 +1,34 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
-from datetime import UTC, datetime
+import os
 from pathlib import Path
 from typing import cast
 
 import pytest
-from click.testing import CliRunner, Result
+from click.testing import CliRunner
+from conftest import (
+    OCR_RESPONSE,
+    SAVE_STAMP,
+    CommandName,
+    FakeGateway,
+    FakeSdkError,
+    Harness,
+    make_pdf,
+    parse_ndjson,
+)
 
 import moxtral.cli.ocr as ocr_cli
 from moxtral.cli.main import cli
 from moxtral.config import ConfigStore
 from moxtral.errors import ConfigError
-from moxtral.models import JSONMapping, JSONValue, OcrRequest
+from moxtral.models import JSONValue, OcrRequest
 from moxtral.storage import ResultStore
-
-SAVE_TIME = datetime(2025, 1, 2, 3, 4, 5, 678901, tzinfo=UTC)
-SAVE_STAMP = "20250102T030405.678901Z"
-DEFAULT_RESPONSE: dict[str, JSONValue] = {
-    "model": "mistral-ocr-latest",
-    "pages": [
-        {
-            "index": 0,
-            "header": "Header",
-            "markdown": "# Readable OCR\n\nHello from OCR.",
-            "footer": "Footer",
-        }
-    ],
-}
-
-
-def default_failures() -> dict[str, BaseException]:
-    return {}
-
-
-def default_requests() -> list[OcrRequest]:
-    return []
-
-
-@dataclass
-class FakeGateway:
-    response: JSONMapping = field(default_factory=lambda: DEFAULT_RESPONSE)
-    failures: dict[str, BaseException] = field(default_factory=default_failures)
-    requests: list[OcrRequest] = field(default_factory=default_requests)
-
-    def ocr(self, request: OcrRequest) -> JSONMapping:
-        self.requests.append(request)
-        error = self.failures.get(request.source.value)
-        if error is not None:
-            raise error
-        return self.response
-
-
-class FakeSdkError(Exception):
-    def __init__(self, status_code: int | None, secret: str) -> None:
-        super().__init__(f"private response body containing {secret}")
-        self.status_code = status_code
-        self.message = f"private SDK message containing {secret}"
-        self.body = {"detail": f"private body containing {secret}"}
-
-
-@dataclass(frozen=True)
-class Harness:
-    runner: CliRunner
-    config_path: Path
-    output_root: Path
-    gateway: FakeGateway
-    api_keys: list[str]
-
-    def invoke(
-        self,
-        *arguments: str,
-        env: dict[str, str] | None = None,
-    ) -> Result:
-        invocation_env = {"MISTRAL_API_KEY": ""}
-        if env is not None:
-            invocation_env.update(env)
-        return self.runner.invoke(
-            cli,
-            ["--config", str(self.config_path), "ocr", *arguments],
-            env=invocation_env,
-        )
 
 
 @pytest.fixture
-def harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Harness:
-    config_path = tmp_path / "config.toml"
-    ConfigStore(config_path).set("api-key", "config-secret")
-    output_root = tmp_path / "results"
-    gateway = FakeGateway()
-    api_keys: list[str] = []
-
-    def gateway_factory(api_key: str) -> FakeGateway:
-        api_keys.append(api_key)
-        return gateway
-
-    monkeypatch.setattr(ocr_cli, "create_gateway", gateway_factory)
-    monkeypatch.setattr(
-        ocr_cli,
-        "create_result_store",
-        lambda: ResultStore(
-            base_dir=output_root,
-            clock=lambda: SAVE_TIME,
-        ),
-    )
-    return Harness(
-        runner=CliRunner(),
-        config_path=config_path,
-        output_root=output_root,
-        gateway=gateway,
-        api_keys=api_keys,
-    )
-
-
-def make_pdf(tmp_path: Path, name: str = "sample.pdf") -> Path:
-    path = tmp_path / name
-    path.write_bytes(b"%PDF-1.7\n" + name.encode())
-    return path
+def operation() -> CommandName:
+    return "ocr"
 
 
 def test_help_describes_sources_options_and_defaults() -> None:
@@ -148,6 +59,22 @@ def test_help_describes_sources_options_and_defaults() -> None:
     assert "300" in result.stdout
 
 
+def test_ascii_stdout_replaces_unencodable_text_but_preserves_saved_markdown(
+    harness: Harness, tmp_path: Path
+) -> None:
+    source = make_pdf(tmp_path)
+    harness.gateway.response = {"pages": [{"index": 0, "markdown": "text é中"}]}
+
+    result = CliRunner(charset="ascii").invoke(
+        cli, ["--config", str(harness.config_path), "ocr", "--stdout", str(source)]
+    )
+
+    assert result.exit_code == 0, result.exception
+    assert b"text ??" in result.stdout_bytes
+    saved = next((harness.output_root / "ocr").glob("*.md"))
+    assert "text é中" in saved.read_text(encoding="utf-8")
+
+
 def test_local_pdf_defaults_save_both_readable_markdown_and_json(
     harness: Harness,
     tmp_path: Path,
@@ -161,6 +88,7 @@ def test_local_pdf_defaults_save_both_readable_markdown_and_json(
     request = harness.gateway.requests[0]
     assert request.source.path == source
     assert request.model == "mistral-ocr-latest"
+    assert isinstance(request, OcrRequest)
     assert request.pages is None
     assert request.table_format is None
     assert request.extract_header is False
@@ -249,6 +177,7 @@ def test_every_ocr_api_option_maps_exactly(
 
     assert result.exit_code == 0, result.output
     request = harness.gateway.requests[0]
+    assert isinstance(request, OcrRequest)
     assert request.model == "custom-ocr"
     assert request.pages == "0,2-4"
     assert request.table_format == "html"
@@ -260,40 +189,6 @@ def test_every_ocr_api_option_maps_exactly(
     assert request.include_blocks is True
     assert request.confidence == "word"
     assert request.timeout_ms == 1235
-
-
-@pytest.mark.parametrize(
-    ("arguments", "extensions"),
-    [
-        (("--format", "md"), {".md"}),
-        (("--format", "json"), {".json"}),
-        (("--format", "both"), {".md", ".json"}),
-    ],
-)
-def test_format_selects_persisted_files(
-    harness: Harness,
-    tmp_path: Path,
-    arguments: tuple[str, ...],
-    extensions: set[str],
-) -> None:
-    source = make_pdf(tmp_path)
-
-    result = harness.invoke(str(source), *arguments)
-
-    assert result.exit_code == 0
-    files = set((harness.output_root / "ocr").iterdir())
-    assert {path.suffix for path in files} == extensions
-
-
-def test_custom_output_directory_is_used(harness: Harness, tmp_path: Path) -> None:
-    source = make_pdf(tmp_path)
-    output_dir = tmp_path / "custom-output"
-
-    result = harness.invoke(str(source), "--output-dir", str(output_dir))
-
-    assert result.exit_code == 0
-    assert {path.suffix for path in output_dir.iterdir()} == {".md", ".json"}
-    assert not (harness.output_root / "ocr").exists()
 
 
 def test_stdout_is_exact_nonwrapping_markdown_and_still_persists(
@@ -313,26 +208,6 @@ def test_stdout_is_exact_nonwrapping_markdown_and_still_persists(
     assert result.stdout == saved.read_text(encoding="utf-8")
     assert long_line in result.stdout
     assert result.stderr
-
-
-def test_multiple_stdout_documents_have_one_separator_between_successes(
-    harness: Harness,
-    tmp_path: Path,
-) -> None:
-    sources = [
-        make_pdf(tmp_path, "first.pdf"),
-        make_pdf(tmp_path, "second.pdf"),
-        make_pdf(tmp_path, "third.pdf"),
-    ]
-
-    result = harness.invoke(*(str(source) for source in sources), "--stdout")
-
-    assert result.exit_code == 0
-    saved = sorted((harness.output_root / "ocr").glob("*.md"))
-    expected = "\n\n---\n\n".join(path.read_text(encoding="utf-8") for path in saved)
-    assert result.stdout == expected
-    assert result.stdout.count("\n\n---\n\n") == 2
-    assert not result.stdout.startswith("---")
 
 
 @pytest.mark.parametrize(
@@ -553,7 +428,7 @@ def test_missing_api_key_is_clean_setup_error(
     def gateway_factory(api_key: str) -> FakeGateway:
         nonlocal called
         called = True
-        return FakeGateway()
+        return FakeGateway("ocr", OCR_RESPONSE)
 
     monkeypatch.setattr(ocr_cli, "create_gateway", gateway_factory)
     result = CliRunner().invoke(
@@ -595,24 +470,6 @@ def test_malformed_config_is_clean_setup_error(
     assert result.exit_code == 3
     assert "Could not parse configuration" in result.stderr
     assert "Traceback" not in result.stderr
-
-
-def test_environment_api_key_takes_precedence_without_leaking(
-    harness: Harness,
-    tmp_path: Path,
-) -> None:
-    source = make_pdf(tmp_path)
-    secret = "environment-secret-value"
-
-    result = harness.invoke(
-        str(source),
-        env={"MISTRAL_API_KEY": secret},
-    )
-
-    assert result.exit_code == 0
-    assert harness.api_keys == [secret]
-    assert secret not in result.stdout + result.stderr
-    assert "config-secret" not in result.stdout + result.stderr
 
 
 def test_api_key_is_redacted_if_it_appears_in_source_text(
@@ -709,97 +566,6 @@ def test_terminal_sanitized_markdown_is_identical_in_stdout_and_storage(
     assert "beforeredafterreturn" in persisted
 
 
-def test_terminal_controls_cannot_split_secret_in_persisted_markdown_or_stdout(
-    harness: Harness,
-    tmp_path: Path,
-) -> None:
-    secret = "mistral-secret-key"
-    payload = "mistral-\x1b[31msecret-key"
-    source = make_pdf(tmp_path)
-    harness.gateway.response = {
-        "pages": [{"index": 0, "markdown": f"before {payload} after"}],
-    }
-
-    result = harness.invoke(
-        str(source),
-        "--stdout",
-        "--format",
-        "md",
-        env={"MISTRAL_API_KEY": secret},
-    )
-
-    saved = next((harness.output_root / "ocr").glob("*.md"))
-    persisted = saved.read_text(encoding="utf-8")
-    assert result.exit_code == 0
-    assert result.stdout == persisted
-    assert secret not in result.stdout + result.stderr + persisted
-    assert "[REDACTED]" in persisted
-
-
-def test_failed_middle_source_continues_saves_successes_and_separates_stdout(
-    harness: Harness,
-    tmp_path: Path,
-) -> None:
-    first = make_pdf(tmp_path, "first.pdf")
-    middle = make_pdf(tmp_path, "middle.pdf")
-    third = make_pdf(tmp_path, "third.pdf")
-    harness.gateway.failures[str(middle)] = RuntimeError("private response body")
-
-    result = harness.invoke(
-        str(first),
-        str(middle),
-        str(third),
-        "--stdout",
-        "--format",
-        "md",
-    )
-
-    assert result.exit_code == 1
-    assert [request.source.path for request in harness.gateway.requests] == [
-        first,
-        middle,
-        third,
-    ]
-    saved = sorted((harness.output_root / "ocr").glob("*.md"))
-    assert [path.name.rsplit("-", maxsplit=1)[-1] for path in saved] == [
-        "first.pdf.md",
-        "third.pdf.md",
-    ]
-    expected = "\n\n---\n\n".join(path.read_text(encoding="utf-8") for path in saved)
-    assert result.stdout == expected
-    assert str(middle) in result.stderr
-    assert "Unexpected failure" in result.stderr
-    assert "2 succeeded, 1 failed" in result.stderr
-    assert "private response body" not in result.stderr
-
-
-@pytest.mark.parametrize(
-    ("status_code", "message"),
-    [
-        (401, "Authentication failed"),
-        (429, "rate limit"),
-        (None, "Unexpected failure"),
-    ],
-)
-def test_sdk_errors_are_safe_without_body_or_traceback(
-    harness: Harness,
-    tmp_path: Path,
-    status_code: int | None,
-    message: str,
-) -> None:
-    secret = "sdk-secret"
-    source = make_pdf(tmp_path)
-    harness.gateway.failures[str(source)] = FakeSdkError(status_code, secret)
-
-    result = harness.invoke(str(source))
-
-    assert result.exit_code == 1
-    assert message in result.stderr
-    assert "private response body" not in result.stderr
-    assert secret not in result.stderr
-    assert "Traceback" not in result.stderr
-
-
 def test_debug_prints_diagnostics_to_stderr_with_api_key_redacted(
     harness: Harness,
     tmp_path: Path,
@@ -843,28 +609,6 @@ def test_untrusted_source_names_are_sanitized_in_terminal_output(
     assert result.stdout == ""
 
 
-def test_keyboard_interrupt_aborts_and_does_not_process_later_sources(
-    harness: Harness,
-    tmp_path: Path,
-) -> None:
-    first = make_pdf(tmp_path, "first.pdf")
-    later = make_pdf(tmp_path, "later.pdf")
-    harness.gateway.failures[str(first)] = KeyboardInterrupt()
-
-    result = harness.invoke(str(first), str(later))
-
-    assert result.exit_code != 0
-    assert "Aborted!" in result.stderr
-    assert [request.source.path for request in harness.gateway.requests] == [first]
-    assert not (harness.output_root / "ocr").exists()
-
-
-def parse_ndjson(output: str) -> list[dict[str, JSONValue]]:
-    lines = output.splitlines()
-    assert all(line == line.encode("ascii", "strict").decode("ascii") for line in lines)
-    return [cast("dict[str, JSONValue]", json.loads(line)) for line in lines]
-
-
 def test_json_emits_one_record_per_source_and_summary(
     harness: Harness,
     tmp_path: Path,
@@ -883,7 +627,7 @@ def test_json_emits_one_record_per_source_and_summary(
     assert first_record["source"] == str(first)
     envelope = cast("dict[str, JSONValue]", first_record["envelope"])
     assert envelope["schema_version"] == 1
-    assert envelope["response"] == DEFAULT_RESPONSE
+    assert envelope["response"] == OCR_RESPONSE
     saved = cast("dict[str, JSONValue]", first_record["saved"])
     assert Path(cast(str, saved["markdown"])).is_file()
     assert Path(cast(str, saved["json"])).is_file()
@@ -1111,37 +855,6 @@ def test_json_output_survives_control_character_injection(
     assert page["markdown"] == hostile
 
 
-def test_second_identical_invocation_skips_duplicate(harness: Harness, tmp_path: Path) -> None:
-    source = make_pdf(tmp_path)
-
-    first = harness.invoke(str(source))
-    assert first.exit_code == 0
-
-    second = harness.invoke(str(source))
-
-    assert second.exit_code == 0
-    assert len(harness.gateway.requests) == 1
-    assert "Skipping duplicate:" in second.stderr
-    assert "Existing:" in second.stderr
-    assert "0 succeeded, 0 failed, 1 skipped" in second.stderr
-
-
-def test_force_reprocesses_and_records_a_second_index_entry(
-    harness: Harness, tmp_path: Path
-) -> None:
-    source = make_pdf(tmp_path)
-    harness.invoke(str(source))
-
-    result = harness.invoke("--force", str(source))
-
-    assert result.exit_code == 0
-    assert len(harness.gateway.requests) == 2
-    index_lines = (
-        (harness.output_root / "index.ndjson").read_text(encoding="utf-8").strip().splitlines()
-    )
-    assert len(index_lines) == 2
-
-
 def test_differently_named_sources_have_distinct_content_and_are_not_duplicates(
     harness: Harness, tmp_path: Path
 ) -> None:
@@ -1155,3 +868,65 @@ def test_differently_named_sources_have_distinct_content_and_are_not_duplicates(
     assert result.exit_code == 0
     assert len(harness.gateway.requests) == 2
     assert "Skipping duplicate:" not in result.stderr
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX directory modes")
+@pytest.mark.parametrize("use_output_dir", [False, True], ids=["default", "output-dir"])
+def test_denied_chmod_on_new_data_directory_keeps_the_paid_result_and_index(
+    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, use_output_dir: bool
+) -> None:
+    source = make_pdf(tmp_path)
+    monkeypatch.setattr(ocr_cli, "create_result_store", ResultStore)
+
+    def deny(path: Path, mode: int) -> None:
+        raise PermissionError("chmod denied")
+
+    monkeypatch.setattr(Path, "chmod", deny)
+    output = ["--output-dir", str(tmp_path / "out")] if use_output_dir else []
+
+    result = harness.invoke(*output, str(source))
+
+    assert result.exit_code == 0, result.stderr
+    saved_dir = tmp_path / "out" if use_output_dir else tmp_path / ".moxtral" / "ocr"
+    assert len(list(saved_dir.glob("*.json"))) == 1
+    assert (tmp_path / ".moxtral" / "index.ndjson").read_text(encoding="utf-8").count("\n") == 1
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX directory modes")
+@pytest.mark.parametrize("deny_chmod", [False, True])
+def test_output_dir_inside_default_base_creates_base_privately(
+    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, deny_chmod: bool
+) -> None:
+    base = tmp_path / ".moxtral"
+    output = base / "custom" / "results"
+    source = make_pdf(tmp_path)
+    monkeypatch.setattr(ocr_cli, "create_result_store", ResultStore)
+    real_mkdir = Path.mkdir
+    real_chmod = Path.chmod
+    base_modes = []
+
+    def observe_mkdir(
+        path: Path, mode: int = 0o777, parents: bool = False, exist_ok: bool = False
+    ) -> None:
+        real_mkdir(path, mode=mode, parents=parents, exist_ok=exist_ok)
+        if path == base:
+            base_modes.append(path.stat().st_mode & 0o777)
+
+    def maybe_deny_chmod(path: Path, mode: int) -> None:
+        if path == base and deny_chmod:
+            raise PermissionError("chmod denied")
+        real_chmod(path, mode)
+
+    monkeypatch.setattr(Path, "mkdir", observe_mkdir)
+    monkeypatch.setattr(Path, "chmod", maybe_deny_chmod)
+    previous_umask = os.umask(0o022)
+    try:
+        result = harness.invoke(str(source), "--output-dir", str(output))
+    finally:
+        os.umask(previous_umask)
+
+    assert result.exit_code == 0, result.stderr
+    assert base_modes == [0o700]
+    assert output.stat().st_mode & 0o777 == 0o755
+    assert list(output.glob("*.json"))
+    assert (base / "index.ndjson").is_file()

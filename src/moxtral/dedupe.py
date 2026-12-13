@@ -1,15 +1,21 @@
 from __future__ import annotations
 
+import contextlib
+import errno
 import hashlib
 import json
 import os
+import sys
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import cast
 
-from moxtral.errors import InputError
+from moxtral.config import create_private_directories
+from moxtral.errors import InputError, error_cause, redact
+from moxtral.formatters import format_utc_datetime
 from moxtral.models import (
     InputSource,
     JSONMapping,
@@ -17,12 +23,14 @@ from moxtral.models import (
     Operation,
     SavedResult,
     SourceKind,
+    utc_now,
 )
-from moxtral.storage import utc_now
 
 DEDUPE_INDEX_FILENAME = "index.ndjson"
 
 _CHUNK_BYTES = 1024 * 1024
+_LOCK_TIMEOUT_SECONDS = 2.0
+_LOCK_RETRY_SECONDS = 0.005
 _INDEX_SCHEMA_VERSION = 1
 # timedelta(days=...) overflows past this; clamping keeps huge windows ≈ forever.
 _MAX_WINDOW_DAYS = 999_999_999
@@ -38,10 +46,16 @@ class DedupeMatch:
     model: str | None
 
 
-def content_key(source: InputSource) -> str:
-    """Return the identity key for a source's content."""
+def content_key(source: InputSource, secrets: tuple[str, ...] = ()) -> str:
+    """Return the identity key for a source's content.
+
+    The index stores this key, so a URL that contains a known secret is hashed.
+    """
     if source.kind is SourceKind.URL:
-        return f"url:{source.value}"
+        if redact(source.value, secrets) == source.value:
+            return f"url:{source.value}"
+        encoded = source.value.encode("utf-8", "surrogatepass")
+        return f"url-sha256:{hashlib.sha256(encoded).hexdigest()}"
 
     path = source.path if source.path is not None else Path(source.value)
     digest = hashlib.sha256()
@@ -53,7 +67,7 @@ def content_key(source: InputSource) -> str:
                     break
                 digest.update(chunk)
     except OSError as error:
-        raise InputError(f"source could not be hashed: {path}: {error}") from error
+        raise InputError(f"source could not be hashed: {error_cause(error)}") from error
     return f"sha256:{digest.hexdigest()}"
 
 
@@ -80,7 +94,7 @@ def _parse_saved_at(value: object) -> datetime:
     parsed = datetime.fromisoformat(normalized)
     if parsed.utcoffset() is None:
         raise ValueError("saved_at must be timezone-aware")
-    return parsed
+    return parsed.astimezone(UTC)
 
 
 def _artifact_path(value: object) -> Path | None:
@@ -113,8 +127,9 @@ def _parse_entry(
     if not stripped:
         return None
     try:
+        stripped.encode("utf-8")  # fails if lookup() had to escape an invalid byte
         raw = json.loads(stripped)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     if not isinstance(raw, dict):
         return None
@@ -139,7 +154,7 @@ def _parse_entry(
         model = entry["model"]
         if model is not None and not isinstance(model, str):
             return None
-    except (ValueError, TypeError, KeyError):
+    except (ValueError, TypeError, KeyError, OverflowError):
         return None
 
     if require_markdown and not _path_exists(markdown_path):
@@ -150,14 +165,49 @@ def _parse_entry(
     return DedupeMatch(saved_at=saved_at, markdown=markdown_path, json=json_path, model=model)
 
 
-def _saved_at_text(value: datetime) -> str:
-    if value.utcoffset() is None:
-        raise ValueError("saved_at must be timezone-aware")
-    return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
+def _resolved_path_text(path: Path | None, secrets: tuple[str, ...]) -> str | None:
+    if path is None:
+        return None
+    text = str(path.resolve())
+    # A redacted path would name a different file, so such a result is not indexed at all.
+    if redact(text, secrets) != text:
+        raise OSError("the result path contains an API key")
+    return text
 
 
-def _resolved_path_text(path: Path | None) -> str | None:
-    return None if path is None else str(path.resolve())
+def _lock_until_closed(fd: int) -> None:
+    """Make other moxtral processes wait with their append until `fd` is closed.
+
+    Gives up after a short wait, so a process that holds the lock cannot hang this run.
+    """
+    if sys.platform == "win32":
+        return
+    import fcntl
+
+    deadline = time.monotonic() + _LOCK_TIMEOUT_SECONDS
+    # Some network filesystems cannot lock. An unlocked append is better than none.
+    with contextlib.suppress(OSError):
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    return
+                time.sleep(_LOCK_RETRY_SECONDS)
+
+
+def _append_line(fd: int, line: bytes) -> None:
+    """Append all of `line`, on a new line if an earlier append was cut off."""
+    if os.lseek(fd, 0, os.SEEK_END) > 0:
+        os.lseek(fd, -1, os.SEEK_END)
+        if os.read(fd, 1) != b"\n":
+            line = b"\n" + line
+    while line:
+        written = os.write(fd, line)
+        if written == 0:
+            raise OSError(errno.EIO, "the index entry was only partly written")
+        line = line[written:]
 
 
 class DedupeIndex:
@@ -179,7 +229,8 @@ class DedupeIndex:
     ) -> DedupeMatch | None:
         """Return the most recent still-valid entry matching the given identity."""
         try:
-            handle = self._path.open("r", encoding="utf-8")
+            # An invalid byte must spoil only its own line. Reading bytes is slower.
+            handle = self._path.open("r", encoding="utf-8", errors="surrogateescape")
         except FileNotFoundError:
             return None
 
@@ -188,6 +239,10 @@ class DedupeIndex:
         window = timedelta(days=min(window_days, _MAX_WINDOW_DAYS))
         with handle:
             for line in handle:
+                # Parsing is the slow part. A JSON string without a backslash holds its
+                # value verbatim, so such a line cannot match unless it contains the key.
+                if "\\" not in line and content_key not in line:
+                    continue
                 candidate = _parse_entry(
                     line,
                     operation=operation,
@@ -213,8 +268,9 @@ class DedupeIndex:
         source: InputSource,
         model: str | None,
         saved: SavedResult,
+        secrets: tuple[str, ...] = (),
     ) -> None:
-        """Append one entry describing a newly saved result."""
+        """Append one entry describing a newly saved result, without any known secret."""
         if saved.markdown is None and saved.json is None:
             return
 
@@ -225,24 +281,28 @@ class DedupeIndex:
             "request_fingerprint": request_fingerprint,
             "source": {
                 "kind": source.kind.value,
-                "value": source.value,
-                "filename": source.filename,
+                "value": redact(source.value, secrets),
+                "filename": redact(source.filename, secrets),
             },
-            "model": model,
-            "saved_at": _saved_at_text(self._clock()),
+            "model": None if model is None else redact(model, secrets),
+            "saved_at": format_utc_datetime(self._clock()),
             "artifacts": {
-                "markdown": _resolved_path_text(saved.markdown),
-                "json": _resolved_path_text(saved.json),
+                "markdown": _resolved_path_text(saved.markdown, secrets),
+                "json": _resolved_path_text(saved.json, secrets),
             },
         }
         payload = (
             json.dumps(entry, ensure_ascii=True, sort_keys=True, separators=(",", ":")) + "\n"
         ).encode("utf-8")
 
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(str(self._path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        if os.name == "posix":
+            create_private_directories(self._path.parent)
+        else:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(self._path), os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
         try:
-            os.write(fd, payload)
+            _lock_until_closed(fd)
+            _append_line(fd, payload)
             os.fsync(fd)
         finally:
             os.close(fd)

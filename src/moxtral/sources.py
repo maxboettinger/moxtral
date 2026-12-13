@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 from urllib.parse import SplitResult, unquote, urlsplit
 
-from moxtral.errors import InputError
+from moxtral.errors import InputError, error_cause
 from moxtral.models import InputSource, OcrSourceKind, Operation, SourceKind
 
 _WINDOWS_DRIVE_PATH = re.compile(r"^[A-Za-z]:[\\/]")
@@ -39,16 +39,8 @@ _WINDOWS_RESERVED_STEMS = frozenset(
 )
 
 
-def _is_audio_purpose(purpose: str | Operation) -> bool:
-    if purpose in ("audio", Operation.TRANSCRIPTION):
-        return True
-    if purpose in ("document", Operation.OCR):
-        return False
-    raise InputError("source purpose must be OCR/document or transcription/audio.")
-
-
-def _fallback_filename(purpose: str | Operation) -> str:
-    return "remote-audio" if _is_audio_purpose(purpose) else "remote-document"
+def _fallback_filename(purpose: Operation) -> str:
+    return "remote-audio" if purpose is Operation.TRANSCRIPTION else "remote-document"
 
 
 def _sanitize_filename(filename: str, fallback: str) -> str:
@@ -77,7 +69,7 @@ def _local_ocr_kind(path: Path) -> OcrSourceKind:
 
 def _resolve_url(
     value: str,
-    purpose: str | Operation,
+    purpose: Operation,
     parsed: SplitResult,
 ) -> InputSource:
     fallback = _fallback_filename(purpose)
@@ -91,29 +83,29 @@ def _resolve_url(
     )
 
 
-def _resolve_local(value: str, purpose: str | Operation) -> InputSource:
-    audio = _is_audio_purpose(purpose)
+def _resolve_local(value: str, purpose: Operation) -> InputSource:
     path = Path(value)
     try:
         path = path.expanduser()
         if not path.exists():
-            raise InputError(f"source path does not exist: {path}")
+            raise InputError("source path does not exist")
         if not path.is_file():
-            raise InputError(f"source path is not a regular file: {path}")
-        if not audio:
-            size = path.stat().st_size
-            if size > _MAX_INLINE_DOCUMENT_BYTES:
-                raise InputError(
-                    f"source file is {size} bytes; local OCR sources are sent "
-                    "inline as base64 and are limited to 50 MB. Reduce the "
-                    "document or host it at an HTTP(S) URL instead."
-                )
+            raise InputError("source path is not a regular file")
+        size = path.stat().st_size
+        if size == 0:
+            raise InputError("source file is empty")
+        if purpose is not Operation.TRANSCRIPTION and size > _MAX_INLINE_DOCUMENT_BYTES:
+            raise InputError(
+                f"source file is {size} bytes; local OCR sources are sent "
+                "inline as base64 and are limited to 50 MB. Reduce the "
+                "document or host it at an HTTP(S) URL instead."
+            )
         with path.open("rb"):
             pass
     except InputError:
         raise
     except (OSError, RuntimeError) as error:
-        raise InputError(f"source path could not be read: {path}: {error}") from error
+        raise InputError(f"source path could not be read: {error_cause(error)}") from error
 
     filename = _sanitize_filename(path.name, "local-file")
     return InputSource(
@@ -125,7 +117,9 @@ def _resolve_local(value: str, purpose: str | Operation) -> InputSource:
     )
 
 
-def resolve_source(value: str, purpose: str | Operation) -> InputSource:
+def resolve_source(value: str, purpose: Operation) -> InputSource:
+    if not value:
+        raise InputError("source is empty")
     if _WINDOWS_DRIVE_PATH.match(value) is not None:
         return _resolve_local(value, purpose)
 

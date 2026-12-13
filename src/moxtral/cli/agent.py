@@ -12,7 +12,7 @@ if TYPE_CHECKING:
     from moxtral.cli.main import AppContext
 
 
-@click.command()
+@click.command(short_help="Show agent usage and schema.")
 @click.option(
     "--schema",
     "show_schema",

@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, NoReturn, cast
 
 import click
 import tomli_w
+from click.exceptions import NoSuchCommand
 
 from moxtral.cli.common import (
     candidate_secrets,
@@ -19,9 +20,54 @@ if TYPE_CHECKING:
     from moxtral.cli.main import AppContext
 
 
-@click.group()
+class _ConfigGroup(click.Group):
+    def _usage_error(self, ctx: click.Context) -> click.UsageError:
+        commands = ", ".join(self.list_commands(ctx))
+        return click.UsageError(f"Expected a config subcommand: {commands}.", ctx)
+
+    def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
+        try:
+            return super().parse_args(ctx, args)
+        except click.NoSuchOption:
+            raise self._usage_error(ctx) from None
+
+    def resolve_command(
+        self, ctx: click.Context, args: list[str]
+    ) -> tuple[str | None, click.Command | None, list[str]]:
+        try:
+            return super().resolve_command(ctx, args)
+        except NoSuchCommand:
+            raise self._usage_error(ctx) from None
+
+
+class _ConfigReadCommand(click.Command):
+    def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
+        try:
+            return super().parse_args(ctx, args)
+        except click.UsageError:
+            raise click.UsageError("This command takes no arguments or options.", ctx) from None
+
+
+@click.group(cls=_ConfigGroup, short_help="Manage CLI configuration.")
 def config() -> None:
     """Manage CLI configuration."""
+
+
+class _SettingName(click.Choice[str]):
+    """A name choice that never echoes a rejected value, which may be the API key."""
+
+    def __init__(self) -> None:
+        super().__init__(["api-key"])
+
+    def convert(
+        self,
+        value: object,
+        param: click.Parameter | None,
+        ctx: click.Context | None,
+    ) -> str:
+        if value not in self.choices:
+            self.fail(f"unknown name; supported: {', '.join(self.choices)}", param, ctx)
+        return str(value)
 
 
 def _raise_config_error(
@@ -41,6 +87,10 @@ def _raise_config_error(
     raise click.ClickException(safe_terminal_text(str(error), secrets)) from error
 
 
+def _stdin_is_terminal() -> bool:
+    return bool(sys.stdin.isatty())
+
+
 @config.command(
     "set",
     context_settings={
@@ -48,7 +98,7 @@ def _raise_config_error(
         "ignore_unknown_options": True,
     },
 )
-@click.argument("name", type=click.Choice(["api-key"]))
+@click.argument("name", type=_SettingName())
 @click.option(
     "--stdin",
     "read_stdin",
@@ -64,7 +114,13 @@ def set_value(context: click.Context, name: str, read_stdin: bool) -> None:
             ctx=context,
         )
 
+    app_context = cast("AppContext", context.obj)
     if read_stdin:
+        if _stdin_is_terminal():
+            end_input = "Ctrl-Z followed by Enter" if sys.platform == "win32" else "Ctrl-D"
+            app_context.consoles.write_stderr(
+                f"Reading API key from stdin; finish with {end_input}.\n"
+            )
         try:
             value = sys.stdin.read().rstrip("\r\n")
         except UnicodeError as error:
@@ -80,7 +136,6 @@ def set_value(context: click.Context, name: str, read_stdin: bool) -> None:
             confirmation_prompt=True,
         )
 
-    app_context = cast("AppContext", context.obj)
     try:
         ConfigStore(app_context.config_path).set(name, value)
     except ConfigError as error:
@@ -92,10 +147,10 @@ def set_value(context: click.Context, name: str, read_stdin: bool) -> None:
             debug_context=f"setting configuration {name}",
         )
 
-    click.echo("Configuration updated.")
+    app_context.consoles.write_stdout("Configuration updated.\n")
 
 
-@config.command("show")
+@config.command("show", cls=_ConfigReadCommand)
 @click.pass_obj
 def show(context: AppContext) -> None:
     """Show configuration with secrets redacted."""
@@ -109,32 +164,41 @@ def show(context: AppContext) -> None:
             debug_context="showing configuration",
         )
 
-    click.echo(tomli_w.dumps(values), nl=False)
+    context.consoles.write_stdout(tomli_w.dumps(values))
 
 
-@config.command("unset")
-@click.argument("name", type=click.Choice(["api-key"]))
-@click.pass_obj
-def unset(context: AppContext, name: str) -> None:
+@config.command(
+    "unset",
+    context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
+)
+@click.argument("name", type=_SettingName())
+@click.pass_context
+def unset(context: click.Context, name: str) -> None:
     """Remove a configuration value."""
+    if context.args:
+        raise click.UsageError(
+            "Do not provide a value when unsetting a configuration key.", ctx=context
+        )
+    app_context = cast("AppContext", context.obj)
     try:
-        removed = ConfigStore(context.config_path).unset(name)
+        removed = ConfigStore(app_context.config_path).unset(name)
     except ConfigError as error:
         _raise_config_error(
-            context,
+            app_context,
             error,
-            secrets=candidate_secrets(context),
+            secrets=candidate_secrets(app_context),
             debug_context=f"unsetting configuration {name}",
         )
 
     if removed:
-        click.echo(f"{name} removed.")
+        app_context.consoles.write_stdout(f"{name} removed.\n")
     else:
-        click.echo(f"{name} already absent.")
+        app_context.consoles.write_stdout(f"{name} already absent.\n")
 
 
-@config.command("path")
+@config.command("path", cls=_ConfigReadCommand)
 @click.pass_obj
 def show_path(context: AppContext) -> None:
     """Print the effective configuration path."""
-    click.echo(context.config_path)
+    path = safe_terminal_text(str(context.config_path), candidate_secrets(context))
+    context.consoles.write_stdout(f"{path}\n")

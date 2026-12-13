@@ -30,8 +30,8 @@ moxtral transcribe interview.mp3
 
 - **Two capabilities, one tool** — document OCR and speech-to-text behind a
   single `moxtral` command.
-- **Local files or public URLs** — local files are read and sent as base64 data
-  URLs; public HTTP(S) URLs are passed through.
+- **Local files or public URLs** — OCR sends local files as base64 data URLs and
+  transcription uploads them as files; public HTTP(S) URLs are passed through.
 - **Durable results** — every run saves timestamped Markdown and a stable JSON
   envelope you can diff, re-render, or feed to other tools.
 - **Batch-friendly** — pass many sources at once; one failure never discards the
@@ -78,6 +78,7 @@ Then verify the installation:
 
 ```console
 uv tool list          # the `moxtral` executable must be listed under `moxtral`
+moxtral --version     # print the installed version
 moxtral --help        # must show: agent, config, ocr, transcribe
 ```
 
@@ -206,7 +207,7 @@ Both commands share these output options:
 | `--stdout` | Also write rendered Markdown to standard output. |
 | `--json` | Write NDJSON result records to standard output (one per source; mutually exclusive with `--stdout`). |
 | `--quiet` | Suppress progress and summary lines on stderr (errors still shown). |
-| `--no-save` | Skip result files entirely (requires `--json` or `--stdout`). |
+| `--no-save` | Skip saving result files. Requires `--json` or `--stdout`, except with `--dry-run`. |
 | `--dry-run` | Validate sources and options without calling the API — no key needed. |
 | `--force` | Process a source even if an identical recent result already exists. |
 | `--dedupe-window DAYS` | Look-back window for duplicate detection. Default: `30`. |
@@ -225,7 +226,7 @@ timestamp followed by the original source filename:
   request options, the complete API response, and `cli_version`.
 
 **Batch processing.** Pass multiple local files and URLs to process them
-sequentially:
+sequentially. Empty local files fail before upload:
 
 ```console
 moxtral ocr chapter-1.pdf chapter-2.pdf https://example.com/appendix.pdf
@@ -233,9 +234,10 @@ moxtral transcribe part-1.mp3 part-2.mp3
 ```
 
 A failure for one source does not discard successful results or stop later
-sources. The final summary reports successes, failures, and skips, and any
-failure produces a nonzero exit status. With `--stdout` and multiple
-successes, Markdown documents are separated by a horizontal rule.
+sources, while a setup failure aborts the batch with exit code 3. The final
+summary reports successes, failures, and skips, and any failure produces a
+nonzero exit status. With `--stdout` and multiple successes, Markdown documents
+are separated by a horizontal rule.
 
 **Duplicate skipping.** Before calling the API, each source is checked against
 a local index of prior results and skipped if an identical, recent one already
@@ -243,9 +245,10 @@ exists — no charge, no network call:
 
 - **Content** matches by SHA-256 of a local file's bytes (renames don't
   matter; different bytes never match) or by the literal value of a URL
-  source.
-- **Options** must match too — the same model, language, diarization,
-  timestamps, pages, table format, etc. (`--timeout` is ignored).
+  source (by its SHA-256 if the URL contains a known API key).
+- **Options** must match too: the same model, language, diarization,
+  timestamps, pages, table format, and other request options (`--timeout` and
+  `--retries` are ignored).
 - **Recency**: the existing result must be within `--dedupe-window DAYS`
   (default `30`).
 - **Coverage**: the existing files must still be on disk and satisfy this
@@ -254,30 +257,33 @@ exists — no charge, no network call:
 
 A skip prints `Skipping duplicate: SOURCE (existing result from TIMESTAMP;
 use --force to reprocess).` plus one `Existing: PATH` line per artifact on
-stderr, re-emits the saved Markdown under `--stdout`, and writes a
-`status: "skipped"` record under `--json`. Pass `--force` to reprocess
-regardless (this still records the new result). `--dry-run` runs the same
-check for free and reports what it *would* skip. Duplicate checks need no API
-key, so a run where every source is a duplicate exits `0` without ever
-resolving a key.
+stderr (and a note if `--output-dir` was passed, because the existing files stay
+at their original path), re-emits the saved Markdown under `--stdout`, and
+writes a `status: "skipped"` record under `--json`. Pass `--force` to reprocess
+regardless (this still records the new result). `--dry-run` runs the same check
+for free and reports what it *would* skip, counting would-be duplicates under
+`succeeded` in the dry-run summary. Duplicate checks need no API key, so a run
+where every source is a duplicate exits `0` without ever resolving a key.
 
 The index lives at `~/.moxtral/index.ndjson` (created automatically, `0600`,
 best-effort — a read/write problem falls back to processing normally with a
-warning) and is never written to with `--no-save`.
+warning) and is never written to with `--no-save`. A result saved to a path that
+contains a known API key is not indexed.
 
 ---
 
 ## Machine-readable output & agents
 
-With `--json`, each command streams one NDJSON record per source to stdout —
+With `--json`, each command streams one NDJSON record per source to stdout.
 `status: "ok"` records carry the full result envelope and saved paths,
 `status: "skipped"` records report a duplicate that was skipped instead of
 billed (with the existing saved paths and timestamp), failures appear in-band
 as `status: "error"` records with stable error codes (`input_error`,
-`config_error`, `api_error`, `persistence_error`, `unexpected_error`), and
-every completed run ends with a `status: "summary"` record. Output is
-ASCII-encoded, so it is immune to terminal-control injection and always
-parses:
+`config_error`, `api_error`, `persistence_error`, `unexpected_error`), and a
+completed run ends with a `status: "summary"` record (omitted after a setup
+failure, Ctrl-C, or a closed pipe). Output is ASCII-encoded, so it is immune to
+terminal-control injection and always parses. Stderr lines are for humans and
+are not a stable format; scripts and agents should parse stdout only:
 
 ```console
 moxtral ocr --json --quiet report.pdf \
@@ -288,10 +294,10 @@ Exit codes are part of the stable contract:
 
 | Code | Meaning |
 | --- | --- |
-| `0` | Every source succeeded or was skipped as a duplicate (or validated, under `--dry-run`). |
-| `1` | At least one source failed. |
-| `2` | Usage error (bad flags or flag combination). |
-| `3` | Setup failure (missing API key, unreadable config). |
+| `0` | Every source succeeded or was skipped as a duplicate (or validated under `--dry-run`). |
+| `1` | At least one source failed, including per-source option validation errors such as bad `--pages` or incompatible `--timestamps`. |
+| `2` | Click usage error (bad flag, bad choice, or disallowed flag combination). Writes no NDJSON to stdout. |
+| `3` | Setup failure in `ocr` or `transcribe` (missing API key or unreadable config). `config` subcommands exit `1` on a broken config. `--dry-run` needs no API key and ignores config errors. |
 
 For LLM agents and other tooling, `moxtral agent` prints a compact usage guide
 and `moxtral agent --schema` prints the JSON Schema for the NDJSON records.
@@ -337,9 +343,10 @@ moxtral config unset api-key
 ### Config file
 
 The default path is `~/.moxtral/config.toml`. On POSIX systems the CLI creates
-its config directory with mode `0700` and the file with mode `0600`, and writes
-updates atomically. The key is stored as **plaintext**, so protect the account
-and any backups that contain this file.
+`~/.moxtral` and its default subdirectories with mode `0700` on first write (and
+repairs broader permissions on `~/.moxtral`), creates config, result, and index
+files with mode `0600`, and writes config updates atomically. The key is stored
+as **plaintext**, so protect the account and any backups that contain this file.
 
 Select a different file with the root `--config` option:
 
@@ -407,23 +414,24 @@ all of them without conflict.
 
 ## Development
 
-Install locked runtime and development dependencies:
+Install locked runtime and development dependencies (plain `uv build` requires
+`uv >= 0.13.6`):
 
 ```console
 uv sync
 uv run moxtral --help
 ```
 
-Run the full quality gates:
+Run all quality gates with one command:
 
 ```console
-uv run pytest --cov=moxtral --cov-report=term-missing
-uv run ruff check .
-uv run ruff format --check .
-uv run ty check
-uv lock --check
-uv build
+uv run --locked python scripts/check.py
 ```
+
+This runs `ruff check .`, `ruff format --check .`, `ty check`, `pytest`,
+`uv lock --check`, `uv build --sdist`, and `uv build --wheel` in CI order. CI
+runs the same checks with `uv sync --locked` and `uv build`. For a local
+coverage report, run `uv run pytest --cov=moxtral --cov-report=term-missing`.
 
 ### Releasing
 
@@ -452,21 +460,24 @@ domain models, use cases, and the SDK adapter:
 
 | Module | Responsibility |
 | --- | --- |
-| `cli/` | Click commands, validation flow, and sanitized console reporting. |
+| `cli/` | Click commands, shared batch options and loop (`runner.py`), and sanitized console reporting. |
 | `models.py` | SDK-independent request and result types. |
 | `services/` | OCR and transcription use cases behind gateway protocols. |
-| `mistral_client.py` | Adapter for the official Mistral Python SDK. |
+| `mistral_client.py` | Adapter for the official Mistral Python SDK, imported lazily inside `create_gateway` to keep non-API startup fast. |
 | `config.py` | Typed TOML configuration and secure atomic writes. |
 | `sources.py` | Resolves local files and URLs into request inputs. |
-| `formatters.py` | Renders results to Markdown. |
+| `formatters.py` | Renders Markdown and builds JSON envelopes and `--json` NDJSON records. |
+| `schema.py` | JSON Schema for `--json` NDJSON records (`moxtral agent --schema`). |
 | `storage.py` | Persists collision-safe output atomically. |
+| `dedupe.py` | Content-addressed duplicate detection via `~/.moxtral/index.ndjson`. |
 | `errors.py`, `console.py` | Translate, redact, and safely present failures. |
 
-The request flow is: **CLI** parses and validates options → **services** invoke
-the use case through a gateway protocol → **mistral_client** calls the SDK →
-**formatters** and **storage** render and persist results. Tests isolate the API
-behind fakes and cover command behavior, mapping, formatting, configuration,
-security boundaries, and persistence.
+The request flow starts in **CLI** (option parsing and validation), passes
+through **services** (use cases behind gateway protocols) and
+**mistral_client** (SDK calls), and ends in **formatters** and **storage**
+(rendering and persistence). Tests share fake gateways and CLI test helpers in
+`tests/conftest.py` to cover command behavior, mapping, formatting,
+configuration, security boundaries, and persistence.
 
 See [CHANGELOG.md](CHANGELOG.md) for release history.
 

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC
 from pathlib import Path
 from typing import TYPE_CHECKING, Generic, Protocol, TypeVar
 
@@ -11,11 +10,15 @@ import click
 from moxtral.cli.common import (
     candidate_secrets,
     extend_secrets,
+    nonnegative_integer,
+    positive_days,
+    redact_json_mapping,
     redact_result,
     report_error,
     safe_terminal_text,
 )
 from moxtral.config import ConfigStore
+from moxtral.console import OutputWriteError
 from moxtral.dedupe import (
     DEDUPE_INDEX_FILENAME,
     DedupeIndex,
@@ -40,9 +43,11 @@ from moxtral.formatters import (
     build_ok_record,
     build_skipped_record,
     build_summary_record,
+    format_utc_datetime,
     serialize_ndjson,
 )
 from moxtral.models import (
+    DEFAULT_RETRIES,
     ApiResult,
     InputSource,
     JSONValue,
@@ -65,6 +70,7 @@ class SourcedRequest(Protocol):
 
 RequestT = TypeVar("RequestT", bound=SourcedRequest)
 RequestT_contra = TypeVar("RequestT_contra", bound=SourcedRequest, contravariant=True)
+CommandT = TypeVar("CommandT", bound=Callable[..., object])
 
 
 class BatchService(Protocol[RequestT_contra]):
@@ -92,6 +98,120 @@ class DedupeOptions:
     window_days: float
 
 
+def batch_options(stdout_help: str) -> Callable[[CommandT], CommandT]:
+    """Declare the output and dedupe options that every batch command takes."""
+    options = (
+        click.option(
+            "--output-dir",
+            type=click.Path(path_type=Path, file_okay=False),
+            help="Directory in which to save result files.",
+        ),
+        click.option(
+            "--format",
+            "output_format",
+            type=click.Choice(["md", "json", "both"]),
+            default="both",
+            show_default=True,
+            help="Select the format of saved files.",
+        ),
+        click.option(
+            "--timeout",
+            type=float,
+            default=300.0,
+            show_default=True,
+            help="Request timeout in seconds.",
+        ),
+        click.option(
+            "--retries",
+            type=int,
+            default=DEFAULT_RETRIES,
+            show_default=True,
+            callback=nonnegative_integer,
+            help=(
+                "Retry attempts for rate-limited, server-error, "
+                "and connection failures (0 disables)."
+            ),
+        ),
+        click.option(
+            "--stdout",
+            "write_stdout",
+            is_flag=True,
+            help=stdout_help,
+        ),
+        click.option(
+            "--json",
+            "write_json",
+            is_flag=True,
+            help="Write NDJSON result records to standard output (one per source).",
+        ),
+        click.option(
+            "--quiet",
+            is_flag=True,
+            help="Suppress progress and summary output.",
+        ),
+        click.option(
+            "--no-save",
+            is_flag=True,
+            help=(
+                "Do not save result files. This option requires --json or --stdout, "
+                "except with --dry-run."
+            ),
+        ),
+        click.option(
+            "--dry-run",
+            is_flag=True,
+            help="Validate sources and options without calling the API.",
+        ),
+        click.option(
+            "--force",
+            is_flag=True,
+            help="Process the source even if an identical recent result exists.",
+        ),
+        click.option(
+            "--dedupe-window",
+            type=float,
+            default=30.0,
+            show_default=True,
+            metavar="DAYS",
+            callback=positive_days,
+            help="Look-back window in days for skipping identical, already-saved results.",
+        ),
+    )
+
+    def decorate(command: CommandT) -> CommandT:
+        # Applied last to first, so --help lists the options in the order above.
+        for option in reversed(options):
+            command = option(command)
+        return command
+
+    return decorate
+
+
+def build_batch_options(
+    *,
+    output_dir: Path | None,
+    output_format: str,
+    write_stdout: bool,
+    write_json: bool,
+    quiet: bool,
+    no_save: bool,
+    dry_run: bool,
+    force: bool,
+    dedupe_window: float,
+) -> tuple[OutputOptions, DedupeOptions]:
+    """Group the parsed values of `batch_options` for `run_batch`."""
+    output = OutputOptions(
+        output_format=OutputFormat(output_format),
+        output_dir=output_dir,
+        write_markdown_stdout=write_stdout,
+        write_json_stdout=write_json,
+        quiet=quiet,
+        no_save=no_save,
+        dry_run=dry_run,
+    )
+    return output, DedupeOptions(force=force, window_days=dedupe_window)
+
+
 @dataclass(frozen=True, slots=True)
 class BatchPlan(Generic[RequestT]):
     """The operation-specific pieces the shared batch runner composes."""
@@ -112,10 +232,32 @@ class _Runtime(Generic[RequestT]):
     service: BatchService[RequestT]
 
 
+@dataclass(frozen=True, slots=True)
+class _Duplicate:
+    match: DedupeMatch
+    markdown: str | None
+    """The saved Markdown, read only when --stdout has to repeat it."""
+
+
+def _redact_optional(value: object | None, secrets: tuple[str, ...]) -> str | None:
+    return None if value is None else redact(str(value), secrets)
+
+
+def _existing_result(match: DedupeMatch, secrets: tuple[str, ...]) -> dict[str, JSONValue]:
+    """Build the redacted saved-result payload for a duplicate match."""
+    return build_existing_result(
+        saved_at=match.saved_at,
+        markdown=_redact_optional(match.markdown, secrets),
+        json_path=_redact_optional(match.json, secrets),
+        model=_redact_optional(match.model, secrets),
+    )
+
+
 def _validate_output_options(options: OutputOptions) -> None:
     if options.write_json_stdout and options.write_markdown_stdout:
         raise click.UsageError("--json cannot be combined with --stdout.")
-    if options.no_save and not (options.write_json_stdout or options.write_markdown_stdout):
+    writes_stdout = options.write_json_stdout or options.write_markdown_stdout
+    if options.no_save and not (writes_stdout or options.dry_run):
         raise click.UsageError("--no-save requires --json or --stdout.")
     if options.no_save and options.output_dir is not None:
         raise click.UsageError("--no-save cannot be combined with --output-dir.")
@@ -217,10 +359,11 @@ class _BatchRun(Generic[RequestT]):
         require_json = output_format in (OutputFormat.JSON, OutputFormat.BOTH)
         return require_markdown, require_json
 
-    def _find_duplicate(self, *, key: str, fingerprint: str) -> DedupeMatch | None:
+    def _find_duplicate(self, *, key: str, fingerprint: str) -> _Duplicate | None:
+        """Return the saved result that lets this run skip the source, if there is one."""
         require_markdown, require_json = self._required_formats()
         try:
-            return self._index().lookup(
+            match = self._index().lookup(
                 operation=self._plan.operation,
                 content_key=key,
                 request_fingerprint=fingerprint,
@@ -237,6 +380,13 @@ class _BatchRun(Generic[RequestT]):
                     )
                 )
             return None
+        if match is None:
+            return None
+        if not self._options.write_markdown_stdout:
+            return _Duplicate(match, None)
+        markdown = None if match.markdown is None else self._read_existing_markdown(match.markdown)
+        # Without readable Markdown there is nothing to write to stdout, so process the source.
+        return None if markdown is None else _Duplicate(match, markdown)
 
     def _read_existing_markdown(self, path: Path) -> str | None:
         try:
@@ -247,12 +397,12 @@ class _BatchRun(Generic[RequestT]):
     def _emit_duplicate_skip(
         self,
         source_value: str,
-        match: DedupeMatch,
-        existing_markdown: str | None,
+        duplicate: _Duplicate,
         secrets: tuple[str, ...],
     ) -> None:
-        saved_at_text = match.saved_at.astimezone(UTC).isoformat().replace("+00:00", "Z")
+        match = duplicate.match
         if not self._options.quiet:
+            saved_at_text = format_utc_datetime(match.saved_at)
             line = (
                 f"Skipping duplicate: {source_value} "
                 f"(existing result from {saved_at_text}; use --force to reprocess).\n"
@@ -262,64 +412,51 @@ class _BatchRun(Generic[RequestT]):
                 if path is not None:
                     safe_path = safe_terminal_text(str(path), secrets)
                     self._context.consoles.write_stderr(f"Existing: {safe_path}\n")
-        if self._options.write_markdown_stdout and existing_markdown is not None:
+            if self._options.output_dir is not None:
+                self._context.consoles.write_stderr(
+                    "Note: --output-dir was not used; the existing result stays at the "
+                    "path above. Use --force to write a new copy.\n"
+                )
+        if duplicate.markdown is not None:
             if self._wrote_document:
                 self._context.consoles.write_stdout(_STDOUT_SEPARATOR)
-            self._context.consoles.write_stdout(safe_terminal_text(existing_markdown, secrets))
+            self._context.consoles.write_stdout(safe_terminal_text(duplicate.markdown, secrets))
             self._wrote_document = True
         if self._options.write_json_stdout:
             self._emit_record(
                 build_skipped_record(
                     source=redact(source_value, secrets),
-                    existing=build_existing_result(
-                        saved_at=match.saved_at,
-                        markdown=(
-                            None if match.markdown is None else redact(str(match.markdown), secrets)
-                        ),
-                        json_path=(
-                            None if match.json is None else redact(str(match.json), secrets)
-                        ),
-                        model=(None if match.model is None else redact(match.model, secrets)),
-                    ),
+                    existing=_existing_result(match, secrets),
                 )
             )
 
     def _dry_run_source(self, source_value: str, request: RequestT) -> None:
         metadata = self._plan.request_metadata(request)
         secrets = self._secrets()
-        match: DedupeMatch | None = None
+        duplicate: _Duplicate | None = None
         if not self._dedupe.force:
             try:
-                key = content_key(request.source)
+                key = content_key(request.source, secrets)
                 fingerprint = request_fingerprint(metadata)
+                duplicate = self._find_duplicate(key=key, fingerprint=fingerprint)
+            except OutputWriteError:
+                raise
             except Exception as error:
                 self._report_failure(error, source_value)
                 self._failures += 1
                 return
-            match = self._find_duplicate(key=key, fingerprint=fingerprint)
 
-        if match is not None:
-            saved_at_text = match.saved_at.astimezone(UTC).isoformat().replace("+00:00", "Z")
+        if duplicate is not None:
             if self._options.write_json_stdout:
                 self._emit_record(
                     build_dry_run_record(
                         source=redact(source_value, secrets),
-                        request_metadata=metadata,
-                        duplicate=build_existing_result(
-                            saved_at=match.saved_at,
-                            markdown=(
-                                None
-                                if match.markdown is None
-                                else redact(str(match.markdown), secrets)
-                            ),
-                            json_path=(
-                                None if match.json is None else redact(str(match.json), secrets)
-                            ),
-                            model=(None if match.model is None else redact(match.model, secrets)),
-                        ),
+                        request_metadata=redact_json_mapping(metadata, secrets),
+                        duplicate=_existing_result(duplicate.match, secrets),
                     )
                 )
             elif not self._options.quiet:
+                saved_at_text = format_utc_datetime(duplicate.match.saved_at)
                 line = (
                     f"Would skip (duplicate): {source_value} "
                     f"(existing result from {saved_at_text}).\n"
@@ -332,7 +469,7 @@ class _BatchRun(Generic[RequestT]):
             self._emit_record(
                 build_dry_run_record(
                     source=redact(source_value, secrets),
-                    request_metadata=metadata,
+                    request_metadata=redact_json_mapping(metadata, secrets),
                 )
             )
         elif not self._options.quiet:
@@ -345,30 +482,23 @@ class _BatchRun(Generic[RequestT]):
         secrets = self._secrets()
         key: str | None = None
         fingerprint: str | None = None
-        match: DedupeMatch | None = None
+        duplicate: _Duplicate | None = None
         skip_dedupe_entirely = self._options.no_save and self._dedupe.force
         try:
             if not skip_dedupe_entirely:
-                key = content_key(request.source)
+                key = content_key(request.source, secrets)
                 fingerprint = request_fingerprint(metadata)
                 if not self._dedupe.force:
-                    match = self._find_duplicate(key=key, fingerprint=fingerprint)
+                    duplicate = self._find_duplicate(key=key, fingerprint=fingerprint)
+        except OutputWriteError:
+            raise
         except Exception as error:
             self._report_failure(error, source_value)
             self._failures += 1
             return
 
-        existing_markdown: str | None = None
-        if match is not None and self._options.write_markdown_stdout:
-            existing_markdown = (
-                self._read_existing_markdown(match.markdown) if match.markdown is not None else None
-            )
-            if existing_markdown is None:
-                # Recorded markdown is missing or unreadable: process normally.
-                match = None
-
-        if match is not None:
-            self._emit_duplicate_skip(source_value, match, existing_markdown, secrets)
+        if duplicate is not None:
+            self._emit_duplicate_skip(source_value, duplicate, secrets)
             self._skipped += 1
             return
 
@@ -377,9 +507,9 @@ class _BatchRun(Generic[RequestT]):
         runtime = self._runtime
         secrets = runtime.secrets
         safe_source_value = safe_terminal_text(source_value, secrets)
+        if not self._options.quiet:
+            self._context.consoles.write_stderr(f"Processing: {safe_source_value}\n")
         try:
-            if not self._options.quiet:
-                self._context.consoles.write_stderr(f"Processing: {safe_source_value}\n")
             result = runtime.service.run(request)
             safe_result = redact_result(result, secrets)
             markdown = safe_terminal_text(
@@ -399,6 +529,27 @@ class _BatchRun(Generic[RequestT]):
             self._report_failure(error, source_value)
             self._failures += 1
             return
+
+        if not self._options.no_save and key is not None and fingerprint is not None:
+            model_value = metadata.get("model")
+            try:
+                self._index().record(
+                    operation=self._plan.operation,
+                    content_key=key,
+                    request_fingerprint=fingerprint,
+                    source=request.source,
+                    model=model_value if isinstance(model_value, str) else None,
+                    saved=saved,
+                    secrets=secrets,
+                )
+            except OSError as error:
+                if not self._options.quiet:
+                    self._context.consoles.write_stderr(
+                        safe_terminal_text(
+                            f"Warning: could not record result for duplicate detection: {error}.\n",
+                            secrets,
+                        )
+                    )
 
         if not self._options.quiet:
             for path in (saved.markdown, saved.json):
@@ -425,25 +576,6 @@ class _BatchRun(Generic[RequestT]):
                 self._report_failure(error, source_value)
                 self._failures += 1
                 return
-        if not self._options.no_save and key is not None and fingerprint is not None:
-            model_value = metadata.get("model")
-            try:
-                self._index().record(
-                    operation=self._plan.operation,
-                    content_key=key,
-                    request_fingerprint=fingerprint,
-                    source=request.source,
-                    model=model_value if isinstance(model_value, str) else None,
-                    saved=saved,
-                )
-            except OSError as error:
-                if not self._options.quiet:
-                    self._context.consoles.write_stderr(
-                        safe_terminal_text(
-                            f"Warning: could not record result for duplicate detection: {error}.\n",
-                            secrets,
-                        )
-                    )
         self._successes += 1
 
     def run(self, sources: tuple[str, ...]) -> None:

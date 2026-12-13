@@ -570,14 +570,6 @@ def test_transcription_request_metadata_mirrors_request(source: InputSource) -> 
     }
 
 
-def test_requests_default_to_three_retries(source: InputSource) -> None:
-    ocr = build_ocr_request(source=source, model="m")
-    transcription = build_transcription_request(source=source, model="m")
-
-    assert ocr.retries == 3
-    assert transcription.retries == 3
-
-
 @pytest.mark.parametrize("retries", [-1, True, 2.0])
 def test_invalid_retries_are_rejected(source: InputSource, retries: object) -> None:
     with pytest.raises(InputError, match="--retries"):

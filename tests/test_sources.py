@@ -12,7 +12,7 @@ def test_readable_local_file_is_expanded_and_preserves_path(tmp_path: Path) -> N
     path = tmp_path / "document.pdf"
     path.write_bytes(b"document")
 
-    source = resolve_source(str(path), "document")
+    source = resolve_source(str(path), Operation.OCR)
 
     assert source.kind is SourceKind.FILE
     assert source.value == str(path)
@@ -20,14 +20,9 @@ def test_readable_local_file_is_expanded_and_preserves_path(tmp_path: Path) -> N
     assert source.path == path
 
 
-def test_local_tilde_is_expanded(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
+def test_local_tilde_is_expanded(tmp_path: Path) -> None:
     path = tmp_path / "document.pdf"
     path.write_bytes(b"document")
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("USERPROFILE", str(tmp_path))
 
     source = resolve_source("~/document.pdf", Operation.OCR)
 
@@ -38,12 +33,12 @@ def test_local_tilde_is_expanded(
 @pytest.mark.parametrize("value", ["missing.pdf", "nested/missing.pdf"])
 def test_missing_local_file_is_rejected(tmp_path: Path, value: str) -> None:
     with pytest.raises(InputError, match=r"source.*does not exist"):
-        resolve_source(str(tmp_path / value), "document")
+        resolve_source(str(tmp_path / value), Operation.OCR)
 
 
 def test_directory_is_rejected(tmp_path: Path) -> None:
     with pytest.raises(InputError, match=r"source.*regular file"):
-        resolve_source(str(tmp_path), "document")
+        resolve_source(str(tmp_path), Operation.OCR)
 
 
 def test_file_that_cannot_be_opened_is_rejected(tmp_path: Path) -> None:
@@ -54,7 +49,7 @@ def test_file_that_cannot_be_opened_is_rejected(tmp_path: Path) -> None:
         patch.object(Path, "open", side_effect=PermissionError("denied")),
         pytest.raises(InputError, match=r"source.*read.*denied"),
     ):
-        resolve_source(str(path), "document")
+        resolve_source(str(path), Operation.OCR)
 
 
 @pytest.mark.parametrize(
@@ -65,7 +60,7 @@ def test_file_that_cannot_be_opened_is_rejected(tmp_path: Path) -> None:
     ],
 )
 def test_http_and_https_urls_are_accepted(url: str, kind: SourceKind) -> None:
-    source = resolve_source(url, "document")
+    source = resolve_source(url, Operation.OCR)
 
     assert source.kind is kind
     assert source.value == url
@@ -80,7 +75,7 @@ def test_http_and_https_urls_are_accepted(url: str, kind: SourceKind) -> None:
     ],
 )
 def test_urls_with_valid_ports_and_ipv6_are_accepted(url: str) -> None:
-    assert resolve_source(url, "document").value == url
+    assert resolve_source(url, Operation.OCR).value == url
 
 
 @pytest.mark.parametrize(
@@ -93,12 +88,12 @@ def test_urls_with_valid_ports_and_ipv6_are_accepted(url: str) -> None:
 )
 def test_http_urls_without_a_hostname_are_rejected(url: str) -> None:
     with pytest.raises(InputError, match=r"source.*URL.*hostname"):
-        resolve_source(url, "document")
+        resolve_source(url, Operation.OCR)
 
 
 def test_malformed_ipv6_url_is_translated_to_input_error() -> None:
     with pytest.raises(InputError, match=r"source.*URL"):
-        resolve_source("http://[::1", "document")
+        resolve_source("http://[::1", Operation.OCR)
 
 
 @pytest.mark.parametrize(
@@ -111,7 +106,7 @@ def test_malformed_ipv6_url_is_translated_to_input_error() -> None:
 )
 def test_unsupported_explicit_url_scheme_is_rejected(url: str) -> None:
     with pytest.raises(InputError, match=r"source.*http.*https"):
-        resolve_source(url, "document")
+        resolve_source(url, Operation.OCR)
 
 
 @pytest.mark.parametrize("value", [r"C:\tmp\file.pdf", "C:/tmp/file.pdf"])
@@ -120,7 +115,7 @@ def test_windows_drive_path_is_treated_as_local(value: str) -> None:
         patch.object(Path, "exists", return_value=False),
         pytest.raises(InputError, match=r"source path does not exist") as error,
     ):
-        resolve_source(value, "document")
+        resolve_source(value, Operation.OCR)
 
     assert "scheme" not in str(error.value)
 
@@ -128,7 +123,7 @@ def test_windows_drive_path_is_treated_as_local(value: str) -> None:
 def test_url_filename_is_decoded_and_query_is_ignored() -> None:
     source = resolve_source(
         "https://example.test/My%20File.pdf?token=x#ignored",
-        "document",
+        Operation.OCR,
     )
 
     assert source.filename == "My File.pdf"
@@ -138,14 +133,12 @@ def test_url_filename_is_decoded_and_query_is_ignored() -> None:
 @pytest.mark.parametrize(
     ("purpose", "expected"),
     [
-        ("document", "remote-document"),
-        ("audio", "remote-audio"),
         (Operation.OCR, "remote-document"),
         (Operation.TRANSCRIPTION, "remote-audio"),
     ],
 )
 def test_empty_url_path_uses_operation_fallback(
-    purpose: str | Operation,
+    purpose: Operation,
     expected: str,
 ) -> None:
     assert resolve_source("https://example.test/", purpose).filename == expected
@@ -163,7 +156,7 @@ def test_url_filename_replaces_encoded_separators_and_controls(
     component: str,
     expected: str,
 ) -> None:
-    source = resolve_source(f"https://example.test/{component}", "document")
+    source = resolve_source(f"https://example.test/{component}", Operation.OCR)
 
     assert source.filename == expected
     assert "\x00" not in source.filename
@@ -184,7 +177,7 @@ def test_url_filename_is_portable_across_platforms(
     component: str,
     expected: str,
 ) -> None:
-    source = resolve_source(f"https://example.test/{component}", "document")
+    source = resolve_source(f"https://example.test/{component}", Operation.OCR)
 
     assert source.filename == expected
 
@@ -201,12 +194,12 @@ def test_windows_reserved_url_name_is_prefixed(
     component: str,
     expected: str,
 ) -> None:
-    assert resolve_source(f"https://example.test/{component}", "document").filename == expected
+    assert resolve_source(f"https://example.test/{component}", Operation.OCR).filename == expected
 
 
 @pytest.mark.parametrize("component", [".", "..", "%2E", "%2E%2E"])
 def test_dot_only_url_name_uses_fallback(component: str) -> None:
-    source = resolve_source(f"https://example.test/{component}", "document")
+    source = resolve_source(f"https://example.test/{component}", Operation.OCR)
 
     assert source.filename == "remote-document"
 
@@ -214,14 +207,14 @@ def test_dot_only_url_name_uses_fallback(component: str) -> None:
 def test_url_filename_preserves_unicode_and_extension() -> None:
     source = resolve_source(
         "https://example.test/%E6%8A%A5%E5%91%8A.final.PDF",
-        "document",
+        Operation.OCR,
     )
 
     assert source.filename == "报告.final.PDF"
 
 
 def test_ocr_image_url_is_classified_from_suffix() -> None:
-    source = resolve_source("https://example.test/scan.PNG", "document")
+    source = resolve_source("https://example.test/scan.PNG", Operation.OCR)
 
     assert source.ocr_kind is OcrSourceKind.IMAGE
 
@@ -230,14 +223,14 @@ def test_local_image_is_classified_from_mimetype(tmp_path: Path) -> None:
     path = tmp_path / "scan.jpeg"
     path.write_bytes(b"image")
 
-    assert resolve_source(str(path), "document").ocr_kind is OcrSourceKind.IMAGE
+    assert resolve_source(str(path), Operation.OCR).ocr_kind is OcrSourceKind.IMAGE
 
 
 def test_local_unknown_extension_defaults_to_document(tmp_path: Path) -> None:
     path = tmp_path / "input.unknown"
     path.write_bytes(b"document")
 
-    assert resolve_source(str(path), "document").ocr_kind is OcrSourceKind.DOCUMENT
+    assert resolve_source(str(path), Operation.OCR).ocr_kind is OcrSourceKind.DOCUMENT
 
 
 def test_input_error_is_an_expected_cli_error() -> None:
@@ -277,3 +270,29 @@ def test_oversized_audio_source_is_not_size_limited(tmp_path: Path) -> None:
     source = resolve_source(str(path), Operation.TRANSCRIPTION)
 
     assert source.filename == "long.mp3"
+
+
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        ("", "source is empty"),
+        ("missing.pdf", "source path does not exist"),
+        (".", "source path is not a regular file"),
+    ],
+)
+def test_input_error_message_leaves_out_the_path(value: str, message: str) -> None:
+    with pytest.raises(InputError) as error:
+        resolve_source(value, Operation.OCR)
+
+    assert str(error.value) == message
+
+
+def test_read_error_names_the_cause_without_the_path(tmp_path: Path) -> None:
+    path = tmp_path / "document.pdf"
+    path.write_bytes(b"document")
+    denied = PermissionError(13, "Permission denied", str(path))
+
+    with patch.object(Path, "open", side_effect=denied), pytest.raises(InputError) as error:
+        resolve_source(str(path), Operation.OCR)
+
+    assert str(error.value) == "source path could not be read: Permission denied"

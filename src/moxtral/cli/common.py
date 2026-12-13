@@ -110,14 +110,15 @@ def _redact_json_value(
     if isinstance(value, list):
         return [_redact_json_value(item, secrets) for item in value]
     if isinstance(value, Mapping):
-        return _redact_json_mapping(cast(JSONMapping, value), secrets)
+        return redact_json_mapping(cast(JSONMapping, value), secrets)
     return value
 
 
-def _redact_json_mapping(
+def redact_json_mapping(
     mapping: JSONMapping,
     secrets: tuple[str, ...],
 ) -> dict[str, JSONValue]:
+    """Return a copy of a JSON mapping with secrets recursively removed."""
     redacted_mapping: dict[str, JSONValue] = {}
     for key, value in mapping.items():
         safe_key = redact(key, secrets)
@@ -152,8 +153,8 @@ def redact_result(
     return ApiResult(
         operation=result.operation,
         source=_redact_source(result.source, secrets),
-        request_metadata=_redact_json_mapping(result.request_metadata, secrets),
-        response=_redact_json_mapping(result.response, secrets),
+        request_metadata=redact_json_mapping(result.request_metadata, secrets),
+        response=redact_json_mapping(result.response, secrets),
         created_at=result.created_at,
     )
 

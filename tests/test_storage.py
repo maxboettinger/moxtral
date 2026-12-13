@@ -44,10 +44,7 @@ def make_result(
     )
 
 
-def test_default_directories_and_clock_called_once(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_default_directories_and_clock_called_once(tmp_path: Path) -> None:
     calls = 0
 
     def clock() -> datetime:
@@ -55,10 +52,6 @@ def test_default_directories_and_clock_called_once(
         calls += 1
         return fixed_clock()
 
-    def fake_expanduser(self: Path) -> Path:
-        return tmp_path / "home"
-
-    monkeypatch.setattr(Path, "expanduser", fake_expanduser)
     store = ResultStore(clock=clock, version=lambda: "test-version")
 
     ocr_saved = store.save(make_result(), "ocr", OutputFormat.MD)
@@ -68,11 +61,63 @@ def test_default_directories_and_clock_called_once(
         OutputFormat.MD,
     )
 
-    assert ocr_saved.markdown == (tmp_path / "home/ocr/20260702T123456.123456Z-input.pdf.md")
+    base = tmp_path / ".moxtral"
+    assert ocr_saved.markdown == (base / "ocr/20260702T123456.123456Z-input.pdf.md")
     assert transcription_saved.markdown == (
-        tmp_path / "home/transcriptions/20260702T123456.123456Z-input.pdf.md"
+        base / "transcriptions/20260702T123456.123456Z-input.pdf.md"
     )
     assert calls == 2
+    if os.name == "posix":
+        for directory in (
+            store.base_dir,
+            store.base_dir / "ocr",
+            store.base_dir / "transcriptions",
+        ):
+            assert directory.stat().st_mode & 0o777 == 0o700
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX directory modes")
+def test_save_repairs_only_the_default_base(tmp_path: Path) -> None:
+    tmp_path.chmod(0o751)
+    base = tmp_path / ".moxtral"
+    base.mkdir()
+    base.chmod(0o755)
+    (base / "ocr").mkdir()
+    shared = tmp_path / "other" / ".moxtral"
+    shared.mkdir(parents=True)
+    shared.chmod(0o775)
+
+    ResultStore().save(make_result(), "ocr", OutputFormat.MD)
+    ResultStore(shared).save(make_result(), "ocr", OutputFormat.MD)
+    ResultStore().save(make_result(), "ocr", OutputFormat.MD, output_dir=shared)
+
+    assert base.stat().st_mode & 0o777 == 0o700
+    assert tmp_path.stat().st_mode & 0o777 == 0o751
+    assert shared.stat().st_mode & 0o777 == 0o775
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX directory modes")
+def test_save_survives_failed_permission_repair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = tmp_path / ".moxtral"
+    base.mkdir()
+    base.chmod(0o755)
+    original_chmod = Path.chmod
+    attempts = []
+
+    def deny_repair(path: Path, mode: int) -> None:
+        if path == base:
+            attempts.append(mode)
+            raise PermissionError("cannot change the directory mode")
+        original_chmod(path, mode)
+
+    monkeypatch.setattr(Path, "chmod", deny_repair)
+    saved = ResultStore().save(make_result(), "paid", OutputFormat.BOTH)
+
+    assert attempts == [0o700]
+    assert saved.markdown is not None and saved.markdown.read_text(encoding="utf-8") == "paid"
+    assert saved.json is not None and saved.json.is_file()
 
 
 def test_non_utc_clock_is_normalized_in_filename(tmp_path: Path) -> None:
@@ -161,6 +206,19 @@ def test_save_honors_format_and_exact_custom_directory(
         assert saved.json.read_bytes().endswith(b"\n")
         if os.name == "posix":
             assert saved.json.stat().st_mode & 0o777 == 0o600
+
+
+def test_saved_json_escapes_del_and_c1_without_changing_values(tmp_path: Path) -> None:
+    controls = "".join(chr(code) for code in range(0x7F, 0xA0))
+    response = {"text": controls, "escaped": "\\\x9b31m", "unicode": "é中"}
+
+    saved = ResultStore(tmp_path).save(make_result(response=response), "", OutputFormat.JSON)
+
+    assert saved.json is not None
+    document = saved.json.read_text(encoding="utf-8")
+    assert not set(controls).intersection(document)
+    assert "é中" in document
+    assert json.loads(document)["response"] == response
 
 
 def test_save_works_when_fchmod_is_unavailable(
@@ -373,3 +431,22 @@ def test_existing_file_is_never_overwritten(tmp_path: Path) -> None:
     assert saved.markdown == output_dir / "20260702T123456.123456Z-1-input.pdf.md"
     assert saved.markdown is not None
     assert saved.markdown.read_text(encoding="utf-8") == "new"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX directory modes")
+@pytest.mark.parametrize("spelling", ["absolute", "relative", "symlink"])
+def test_save_to_the_default_base_itself_creates_it_privately(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spelling: str
+) -> None:
+    base = tmp_path / ".moxtral"
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "link").symlink_to(base)
+    output_dir = {"absolute": base, "relative": Path(".moxtral"), "symlink": tmp_path / "link"}
+
+    previous = os.umask(0o022)
+    try:
+        ResultStore().save(make_result(), "ocr", OutputFormat.MD, output_dir=output_dir[spelling])
+    finally:
+        os.umask(previous)
+
+    assert base.stat().st_mode & 0o777 == 0o700

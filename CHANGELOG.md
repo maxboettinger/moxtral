@@ -4,6 +4,57 @@ All notable changes to this project are documented in this file. The format
 is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- Import the Mistral SDK only when creating a gateway, cutting CLI startup time
+  and memory on commands that do not call the API.
+- Speed up duplicate-index lookups and terminal sanitization on clean text.
+
+### Fixed
+
+- Index saved results before writing to stdout so an early pipe close or
+  interrupt does not cause repeat API billing.
+- Replace unencodable stdout characters instead of crashing on non-UTF-8
+  streams.
+- Create `~/.moxtral`, its result subdirectories, and the duplicate index
+  directory with mode `0700` on first write, and repair broader permissions on
+  `~/.moxtral`.
+- Create `~/.moxtral` privately before saving to an `--output-dir` that is this
+  directory or lies inside it.
+- Escape DEL and C1 control characters in saved JSON files.
+- Stop echoing unknown setting names in `config set` and `config unset`, and
+  reject extra arguments on `config unset`.
+- Keep unknown subcommands and extra arguments out of configuration errors.
+- Strip terminal controls and redact known API keys from `config path` output.
+- Report a failed write of command output to stdout or stderr in one line without a
+  traceback, and exit with code 1.
+- Wait at most two seconds for the duplicate index lock instead of hanging
+  while another process holds it.
+- Report a configuration file in an unreadable directory as a configuration
+  error instead of a traceback.
+- Discard output to a stdout or stderr that is closed at start instead of
+  crashing.
+- Print a stderr hint when `config set api-key --stdin` reads from a terminal.
+- Fail empty local files before upload and print the source path once in input
+  errors.
+- Allow `--dry-run` with `--no-save` without `--json` or `--stdout`.
+- Print a stderr note when a duplicate skip ignores `--output-dir`.
+- Show root `--debug` before the subcommand in error hints, point HTTP 4xx
+  errors at `--debug`, and clarify command `--help` text and examples.
+- Keep known API keys out of the duplicate index. A key in a source URL or
+  model name is redacted, and such a URL is matched by its hash.
+  A result saved to a path that contains a key is not indexed, and a warning
+  says so.
+- Redact known API keys in the `request` object of `--dry-run --json` records.
+- Write duplicate index entries completely when the system accepts only part of
+  a write, and keep a line that was cut off from damaging the next entry.
+- Skip only the damaged line of a duplicate index instead of crashing a dry run
+  or failing the source.
+- Report a source as a would-be duplicate under `--dry-run --stdout` only when
+  the saved Markdown can be read, as the real run does.
+
 ## [0.5.0] - 2026-10-26
 
 ### Added

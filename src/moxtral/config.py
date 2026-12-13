@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import os
+import stat
 import tempfile
 import tomllib
 from collections.abc import Mapping
+from contextlib import suppress
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Final
@@ -21,7 +23,21 @@ def _set_posix_mode(path: Path, mode: int) -> None:
         path.chmod(mode)
 
 
-def _create_private_directories(path: Path) -> None:
+def create_private_directories(path: Path, *, require_private: bool = False) -> None:
+    """Create missing directories privately and repair only the default data directory.
+
+    A failed chmod is ignored unless `require_private` is set, which makes it an OSError
+    for a newly created directory.
+    """
+    if os.name == "posix":
+        base = Path("~/.moxtral").expanduser()
+        if path == base or path.parent == base:
+            # A failed repair must not prevent saving an already paid result.
+            with suppress(OSError):
+                mode = base.lstat().st_mode
+                if stat.S_ISDIR(mode) and mode & 0o077:
+                    _set_posix_mode(base, 0o700)
+
     missing: list[Path] = []
     candidate = path
     while not candidate.exists():
@@ -38,7 +54,11 @@ def _create_private_directories(path: Path) -> None:
             if not directory.is_dir():
                 raise
         else:
-            _set_posix_mode(directory, 0o700)
+            try:
+                _set_posix_mode(directory, 0o700)
+            except OSError:
+                if require_private:
+                    raise
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,12 +77,11 @@ class ConfigStore:
         self._environ = os.environ if environ is None else environ
 
     def load(self) -> AppConfig:
-        if not self.path.exists():
-            return AppConfig()
-
         try:
             with self.path.open("rb") as config_file:
                 data = tomllib.load(config_file)
+        except (FileNotFoundError, NotADirectoryError):
+            return AppConfig()
         except (tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
             raise ConfigError(f"Could not parse configuration file {self.path}: {error}") from error
         except OSError as error:
@@ -138,7 +157,7 @@ class ConfigStore:
 
         parent = self.path.parent
         try:
-            _create_private_directories(parent)
+            create_private_directories(parent, require_private=True)
         except OSError as error:
             raise ConfigError(
                 f"Could not prepare configuration directory {parent}: {error}"

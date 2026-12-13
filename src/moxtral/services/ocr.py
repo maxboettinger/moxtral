@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Protocol
 
 from moxtral.models import (
@@ -10,11 +10,8 @@ from moxtral.models import (
     OcrRequest,
     Operation,
     ocr_request_metadata,
+    utc_now,
 )
-
-
-def _utc_now() -> datetime:
-    return datetime.now(UTC)
 
 
 class OcrGateway(Protocol):
@@ -25,7 +22,7 @@ class OcrService:
     def __init__(
         self,
         gateway: OcrGateway,
-        clock: Callable[[], datetime] = _utc_now,
+        clock: Callable[[], datetime] = utc_now,
     ) -> None:
         self._gateway = gateway
         self._clock = clock

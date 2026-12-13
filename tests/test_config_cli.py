@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 import pytest
@@ -43,8 +44,7 @@ def test_config_set_stdin_and_show_redact_api_key(tmp_path: Path) -> None:
     assert set_result.exit_code == 0
     assert secret not in set_result.output
     assert show_result.exit_code == 0
-    assert "config_version = 1" in show_result.output
-    assert "********" in show_result.output
+    assert show_result.stdout == 'config_version = 1\napi_key = "********"\n'
     assert secret not in show_result.output
 
 
@@ -187,7 +187,27 @@ def test_config_path_prints_effective_path(tmp_path: Path) -> None:
     )
 
     assert result.exit_code == 0
-    assert result.output.strip() == str(path)
+    assert result.stdout == f"{path}\n"
+
+
+def test_config_path_redacts_the_configured_key(tmp_path: Path) -> None:
+    secret = "sk-key-in-path"
+    path = tmp_path / f"{secret}.toml"
+    ConfigStore(path).set("api-key", secret)
+
+    result = CliRunner().invoke(cli, ["--config", str(path), "config", "path"])
+
+    assert result.exit_code == 0
+    assert result.stdout == f"{tmp_path / '[REDACTED].toml'}\n"
+
+
+def test_config_path_strips_terminal_controls(tmp_path: Path) -> None:
+    path = tmp_path / "\x1b[31mcustom.toml"
+
+    result = CliRunner().invoke(cli, ["--config", str(path), "config", "path"], color=True)
+
+    assert result.exit_code == 0
+    assert result.stdout == f"{tmp_path / 'custom.toml'}\n"
 
 
 def test_config_errors_are_clean_click_errors(tmp_path: Path) -> None:
@@ -283,3 +303,122 @@ def test_config_show_invalid_utf8_is_a_clean_click_error(tmp_path: Path) -> None
     assert "Error: Could not parse" in result.output
     assert "Traceback" not in result.output
     assert not isinstance(result.exception, UnicodeDecodeError)
+
+
+@pytest.mark.parametrize("command", ["set", "unset"])
+@pytest.mark.parametrize("extra", [(), ("sk-live-extra-argument",)])
+def test_config_wrong_name_is_never_echoed(
+    tmp_path: Path,
+    command: str,
+    extra: tuple[str, ...],
+) -> None:
+    path = tmp_path / "config.toml"
+    secret = "sk-live-mistaken-for-a-name"
+
+    result = CliRunner().invoke(
+        cli,
+        ["--config", str(path), "config", command, secret, *extra],
+    )
+
+    assert result.exit_code == 2
+    assert "unknown name; supported: api-key" in result.stderr
+    for value in (secret, *extra):
+        assert value not in result.stdout + result.stderr
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("command", ["set", "unset"])
+def test_config_help_still_shows_the_supported_name(tmp_path: Path, command: str) -> None:
+    result = CliRunner().invoke(
+        cli,
+        ["--config", str(tmp_path / "config.toml"), "config", command, "--help"],
+    )
+
+    assert result.exit_code == 0
+    assert "{api-key}" in result.output
+
+
+@pytest.mark.parametrize("is_terminal", [True, False])
+@pytest.mark.parametrize(
+    "platform,ending", [("win32", "Ctrl-Z followed by Enter"), ("linux", "Ctrl-D")]
+)
+def test_config_set_stdin_says_it_is_waiting_only_on_a_terminal(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    is_terminal: bool,
+    platform: str,
+    ending: str,
+) -> None:
+    path = tmp_path / "config.toml"
+    monkeypatch.setattr(config_cli, "_stdin_is_terminal", lambda: is_terminal)
+    monkeypatch.setattr(config_cli.sys, "platform", platform)
+
+    result = CliRunner().invoke(
+        cli,
+        ["--config", str(path), "config", "set", "api-key", "--stdin"],
+        input="stdin-secret\n",
+    )
+
+    assert result.exit_code == 0
+    assert result.stderr == (
+        f"Reading API key from stdin; finish with {ending}.\n" if is_terminal else ""
+    )
+    assert result.stdout == "Configuration updated.\n"
+
+
+@pytest.mark.parametrize("secret", ["sk-live-secret-value", "--sk-secret"])
+def test_config_unset_rejects_extra_secret_without_echoing(tmp_path: Path, secret: str) -> None:
+    path = tmp_path / "config.toml"
+    result = CliRunner().invoke(cli, ["--config", str(path), "config", "unset", "api-key", secret])
+    assert result.exit_code == 2
+    assert secret not in result.stdout
+    assert secret not in result.stderr
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("secret", ["sk-mistyped-key", "--sk-mistyped-key"])
+def test_config_unknown_subcommand_does_not_echo_input(tmp_path: Path, secret: str) -> None:
+    result = CliRunner().invoke(cli, ["--config", str(tmp_path / "config.toml"), "config", secret])
+
+    assert result.exit_code == 2
+    assert secret not in result.output
+    assert "path, set, show, unset" in result.stderr
+
+
+@pytest.mark.parametrize("command", ["show", "path"])
+@pytest.mark.parametrize("secret", ["sk-extra-key", "--sk-extra-key"])
+def test_config_read_commands_do_not_echo_extra_input(
+    tmp_path: Path, command: str, secret: str
+) -> None:
+    result = CliRunner().invoke(
+        cli, ["--config", str(tmp_path / "config.toml"), "config", command, secret]
+    )
+
+    assert result.exit_code == 2
+    assert secret not in result.output
+
+
+def test_root_still_reports_unknown_commands() -> None:
+    result = CliRunner().invoke(cli, ["confgi"])
+
+    assert result.exit_code == 2
+    assert "No such command 'confgi'" in result.stderr
+
+
+@pytest.mark.skipif(
+    os.name != "posix" or os.geteuid() == 0, reason="needs a directory that cannot be searched"
+)
+def test_config_in_an_unsearchable_directory_is_a_read_error(tmp_path: Path) -> None:
+    directory = tmp_path / "locked"
+    directory.mkdir()
+    path = directory / "config.toml"
+    directory.chmod(0)
+    try:
+        with pytest.raises(ConfigError, match="Could not read configuration file"):
+            ConfigStore(path).load()
+        result = CliRunner().invoke(cli, ["--config", str(path), "config", "path"])
+    finally:
+        directory.chmod(0o700)
+
+    assert result.exit_code == 0, result.exception
+    assert result.stdout == f"{path}\n"

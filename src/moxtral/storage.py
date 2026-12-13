@@ -8,16 +8,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from moxtral import __version__
+from moxtral.config import create_private_directories
 from moxtral.errors import PersistenceError
 from moxtral.formatters import build_envelope, serialize_json
-from moxtral.models import ApiResult, Operation, OutputFormat, SavedResult
+from moxtral.models import ApiResult, Operation, OutputFormat, SavedResult, utc_now
 
 _FALLBACK_NAME_MAX = 255
 _MAX_PRESERVED_EXTENSION_BYTES = 16
-
-
-def utc_now() -> datetime:
-    return datetime.now(UTC)
 
 
 def get_cli_version() -> str:
@@ -142,6 +139,17 @@ def _candidate_destinations(
     return {extension: directory / f"{base_name}{extension}" for extension in extensions}
 
 
+def _is_within(path: Path, directory: Path) -> bool:
+    """Return whether `path` is `directory` or lies below it."""
+    try:
+        resolved = path.resolve()
+        target = directory.resolve()
+        return resolved == target or target in resolved.parents
+    except (OSError, RuntimeError):
+        # Let mkdir handle paths that could not be resolved.
+        return False
+
+
 class ResultStore:
     def __init__(
         self,
@@ -173,10 +181,8 @@ class ResultStore:
             extensions = (".md",)
         elif output_format is OutputFormat.JSON:
             extensions = (".json",)
-        elif output_format is OutputFormat.BOTH:
-            extensions = (".md", ".json")
         else:
-            raise PersistenceError(f"Unsupported output format: {output_format!s}.")
+            extensions = (".md", ".json")
 
         contents: dict[str, bytes] = {}
         if ".md" in extensions:
@@ -198,7 +204,14 @@ class ResultStore:
             self._base_dir / ("ocr" if result.operation is Operation.OCR else "transcriptions")
         )
         try:
-            destination_dir.mkdir(parents=True, exist_ok=True)
+            if output_dir is None and os.name == "posix":
+                create_private_directories(destination_dir)
+            else:
+                if os.name == "posix":
+                    default_base = Path("~/.moxtral").expanduser()
+                    if _is_within(destination_dir, default_base):
+                        create_private_directories(default_base)
+                destination_dir.mkdir(parents=True, exist_ok=True)
         except OSError as error:
             raise PersistenceError(
                 f"Could not create result directory '{destination_dir}': {error}."

@@ -5,15 +5,11 @@ from typing import TYPE_CHECKING, cast
 
 import click
 
-from moxtral.cli.common import nonnegative_integer, positive_days
-from moxtral.cli.runner import BatchPlan, DedupeOptions, OutputOptions, run_batch
+from moxtral.cli.runner import BatchPlan, batch_options, build_batch_options, run_batch
 from moxtral.formatters import format_transcription_markdown
-from moxtral.mistral_client import MistralGateway
 from moxtral.models import (
-    DEFAULT_RETRIES,
     DEFAULT_TRANSCRIPTION_MODEL,
     Operation,
-    OutputFormat,
     TimestampGranularity,
     TranscriptionRequest,
     build_transcription_request,
@@ -30,23 +26,35 @@ if TYPE_CHECKING:
     from moxtral.cli.main import AppContext
 
 
+# Tests and benchmarks patch these two factories.
 def create_gateway(api_key: str) -> TranscriptionGateway:
-    """Create the production transcription gateway."""
+    # The SDK import is slow. Commands that never call the API must not pay for it.
+    from moxtral.mistral_client import MistralGateway
+
     return MistralGateway(api_key)
 
 
 def create_result_store() -> ResultStore:
-    """Create the production result store."""
     return ResultStore()
 
 
-@click.command()
+@click.command(
+    short_help="Transcribe audio files.",
+    epilog="\b\nExamples:\n  moxtral transcribe audio.mp3\n"
+    "  moxtral transcribe --timestamps segment audio.mp3\n\n"
+    "\b\nExit codes:\n"
+    "  0  Success.\n"
+    "  1  At least one source failed.\n"
+    "  2  Usage error.\n"
+    "  3  Setup failed, such as a missing API key or unreadable config.\n\n"
+    "Place --debug and --config before the command.",
+)
 @click.argument("sources", metavar="SOURCE...", nargs=-1, required=True)
 @click.option(
     "--model",
     default=DEFAULT_TRANSCRIPTION_MODEL,
     show_default=True,
-    help="Audio transcription model.",
+    help="Transcription model. The --timestamps rules depend on the Voxtral version.",
 )
 @click.option(
     "--language",
@@ -71,77 +79,14 @@ def create_result_store() -> ResultStore:
     "--timestamps",
     type=click.Choice(["segment", "word"], case_sensitive=False),
     multiple=True,
-    help="Timestamp granularity to request (repeatable).",
+    help=(
+        "Timestamp granularity to request (repeatable). "
+        "On Voxtral 2, it cannot be combined with --language. "
+        "Voxtral 3 supports only segment. "
+        "On Voxtral 3, --diarize turns on segment."
+    ),
 )
-@click.option(
-    "--output-dir",
-    type=click.Path(path_type=Path, file_okay=False),
-    help="Directory in which to save result files.",
-)
-@click.option(
-    "--format",
-    "output_format",
-    type=click.Choice(["md", "json", "both"]),
-    default="both",
-    show_default=True,
-    help="Result file format to save.",
-)
-@click.option(
-    "--timeout",
-    type=float,
-    default=300.0,
-    show_default=True,
-    help="Request timeout in seconds.",
-)
-@click.option(
-    "--retries",
-    type=int,
-    default=DEFAULT_RETRIES,
-    show_default=True,
-    callback=nonnegative_integer,
-    help=("Retry attempts for rate-limited, server-error, and connection failures (0 disables)."),
-)
-@click.option(
-    "--stdout",
-    "write_stdout",
-    is_flag=True,
-    help="Also write transcription Markdown to standard output.",
-)
-@click.option(
-    "--json",
-    "write_json",
-    is_flag=True,
-    help="Write NDJSON result records to standard output (one per source).",
-)
-@click.option(
-    "--quiet",
-    is_flag=True,
-    help="Suppress progress and summary output.",
-)
-@click.option(
-    "--no-save",
-    is_flag=True,
-    help="Do not save result files (requires --json or --stdout).",
-)
-@click.option(
-    "--dry-run",
-    is_flag=True,
-    help="Validate sources and options without calling the API.",
-)
-@click.option(
-    "--force",
-    is_flag=True,
-    help="Process the source even if an identical recent result exists.",
-)
-@click.option(
-    "--dedupe-window",
-    type=float,
-    default=30.0,
-    show_default=True,
-    metavar="DAYS",
-    callback=positive_days,
-    help="Look-back window in days for skipping identical, already-saved results.",
-)
+@batch_options(stdout_help="Also write transcription Markdown to standard output.")
 @click.pass_obj
 def transcribe(
     context: AppContext,
@@ -180,6 +125,17 @@ def transcribe(
             retries=retries,
         )
 
+    output, dedupe = build_batch_options(
+        output_dir=output_dir,
+        output_format=output_format,
+        write_stdout=write_stdout,
+        write_json=write_json,
+        quiet=quiet,
+        no_save=no_save,
+        dry_run=dry_run,
+        force=force,
+        dedupe_window=dedupe_window,
+    )
     run_batch(
         context,
         sources,
@@ -190,17 +146,9 @@ def transcribe(
             build_request=build_request,
             request_metadata=transcription_request_metadata,
             create_service=lambda api_key: TranscriptionService(create_gateway(api_key)),
-            create_store=lambda: create_result_store(),
+            create_store=create_result_store,
             format_markdown=format_transcription_markdown,
         ),
-        OutputOptions(
-            output_format=OutputFormat(output_format),
-            output_dir=output_dir,
-            write_markdown_stdout=write_stdout,
-            write_json_stdout=write_json,
-            quiet=quiet,
-            no_save=no_save,
-            dry_run=dry_run,
-        ),
-        DedupeOptions(force=force, window_days=dedupe_window),
+        output,
+        dedupe,
     )

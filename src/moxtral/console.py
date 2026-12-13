@@ -1,8 +1,14 @@
 from __future__ import annotations
 
+import errno
+import os
+import re
 import sys
+from contextlib import suppress
 from dataclasses import dataclass
-from typing import Protocol
+from typing import IO, Protocol
+
+import click
 
 _ESC = "\x1b"
 _BEL = "\x07"
@@ -10,6 +16,8 @@ _C1_CSI = "\x9b"
 _C1_ST = "\x9c"
 _STRING_CONTROL_STARTS = {"P", "X", "]", "^", "_"}
 _C1_STRING_CONTROL_STARTS = {"\x90", "\x98", "\x9d", "\x9e", "\x9f"}
+# Every character that _strip_terminal_controls removes or interprets.
+_CONTROL_CHARACTER = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
 
 def _consume_control_string(text: str, start: int, *, osc: bool) -> int:
@@ -63,8 +71,7 @@ def _consume_escape(text: str, start: int) -> int:
     return start + 1
 
 
-def sanitize_terminal_text(text: str) -> str:
-    """Remove terminal control sequences while preserving ordinary text."""
+def _strip_terminal_controls(text: str) -> str:
     sanitized: list[str] = []
     index = 0
     while index < len(text):
@@ -94,6 +101,31 @@ def sanitize_terminal_text(text: str) -> str:
     return "".join(sanitized)
 
 
+def sanitize_terminal_text(text: str) -> str:
+    """Remove terminal control sequences while preserving ordinary text."""
+    if _CONTROL_CHARACTER.search(text) is None:
+        return text
+    return _strip_terminal_controls(text)
+
+
+class OutputWriteError(click.ClickException):
+    """A standard stream could not be written. Click reports it and exits with 1."""
+
+    def show(self, file: IO[str] | None = None) -> None:
+        if file is not None or sys.stderr is not None:
+            with suppress(OSError):
+                super().show(file)
+        for stream in (sys.stdout, sys.stderr):
+            if stream is None:  # closed when the process started
+                continue
+            try:
+                stream.flush()
+            except OSError:
+                # The flush at interpreter exit would fail too and change the exit code.
+                with suppress(OSError):  # the stream may have no file descriptor
+                    os.dup2(os.open(os.devnull, os.O_WRONLY), stream.fileno())
+
+
 class TextStream(Protocol):
     """The minimal writable text stream ConsoleBundle needs."""
 
@@ -102,22 +134,35 @@ class TextStream(Protocol):
     def flush(self) -> None: ...
 
 
+def _write(stream: TextStream | None, name: str, payload: str) -> None:
+    if stream is None:  # closed when the process started, so discard like click.echo
+        return
+    try:
+        stream.write(sanitize_terminal_text(payload))
+        stream.flush()
+    except OSError as error:
+        if error.errno == errno.EPIPE:
+            raise  # click exits quietly when the reader is gone
+        raise OutputWriteError(f"Could not write to {name}.") from error
+
+
 @dataclass(frozen=True, slots=True)
 class ConsoleBundle:
     """Application output streams behind sanitizing write helpers."""
 
-    stdout: TextStream
-    stderr: TextStream
+    stdout: TextStream | None
+    stderr: TextStream | None
 
     def write_stdout(self, payload: str) -> None:
-        self.stdout.write(sanitize_terminal_text(payload))
-        self.stdout.flush()
+        _write(self.stdout, "stdout", payload)
 
     def write_stderr(self, payload: str) -> None:
-        self.stderr.write(sanitize_terminal_text(payload))
-        self.stderr.flush()
+        _write(self.stderr, "stderr", payload)
 
 
 def create_console_bundle() -> ConsoleBundle:
     """Create the bundle over the process standard streams."""
+    reconfigure = getattr(sys.stdout, "reconfigure", None)
+    if callable(reconfigure):
+        reconfigure(errors="replace")
     return ConsoleBundle(stdout=sys.stdout, stderr=sys.stderr)

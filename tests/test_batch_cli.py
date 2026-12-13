@@ -1,0 +1,606 @@
+from __future__ import annotations
+
+import errno
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+from click.testing import _NamedTextIOWrapper
+from conftest import CommandName, FakeSdkError, Harness, make_audio, make_pdf, parse_ndjson
+
+from moxtral.config import ConfigStore
+from moxtral.console import ConsoleBundle
+from moxtral.dedupe import DedupeIndex, DedupeMatch
+from moxtral.models import JSONValue
+
+SourceFactory = Callable[[str], Path]
+
+
+@pytest.fixture(params=["ocr", "transcribe"])
+def operation(request: pytest.FixtureRequest) -> CommandName:
+    return cast(CommandName, request.param)
+
+
+@pytest.fixture
+def make_source(tmp_path: Path, operation: CommandName) -> SourceFactory:
+    def write_source(stem: str) -> Path:
+        if operation == "ocr":
+            return make_pdf(tmp_path, f"{stem}.pdf")
+        return make_audio(tmp_path, f"{stem}.mp3")
+
+    return write_source
+
+
+@pytest.fixture
+def saved_dir(harness: Harness) -> Path:
+    return harness.output_root / ("ocr" if harness.operation == "ocr" else "transcriptions")
+
+
+@pytest.mark.parametrize(
+    ("arguments", "extensions"),
+    [
+        (("--format", "md"), {".md"}),
+        (("--format", "json"), {".json"}),
+        (("--format", "both"), {".md", ".json"}),
+    ],
+)
+def test_format_selects_persisted_files(
+    harness: Harness,
+    make_source: SourceFactory,
+    saved_dir: Path,
+    arguments: tuple[str, ...],
+    extensions: set[str],
+) -> None:
+    source = make_source("sample")
+
+    result = harness.invoke(str(source), *arguments)
+
+    assert result.exit_code == 0
+    files = set(saved_dir.iterdir())
+    assert {path.suffix for path in files} == extensions
+
+
+def test_custom_output_directory_is_used(
+    harness: Harness, make_source: SourceFactory, saved_dir: Path, tmp_path: Path
+) -> None:
+    source = make_source("sample")
+    output_dir = tmp_path / "custom-output"
+
+    result = harness.invoke(str(source), "--output-dir", str(output_dir))
+
+    assert result.exit_code == 0
+    assert {path.suffix for path in output_dir.iterdir()} == {".md", ".json"}
+    assert not saved_dir.exists()
+
+
+def test_keyboard_interrupt_aborts_and_does_not_process_later_sources(
+    harness: Harness,
+    make_source: SourceFactory,
+    saved_dir: Path,
+) -> None:
+    first = make_source("first")
+    later = make_source("later")
+    harness.gateway.failures[str(first)] = KeyboardInterrupt()
+
+    result = harness.invoke(str(first), str(later))
+
+    assert result.exit_code != 0
+    assert "Aborted!" in result.stderr
+    assert [request.source.path for request in harness.gateway.requests] == [first]
+    assert not saved_dir.exists()
+
+
+def test_multiple_stdout_documents_have_one_separator_between_successes(
+    harness: Harness,
+    make_source: SourceFactory,
+    saved_dir: Path,
+) -> None:
+    sources = [
+        make_source("first"),
+        make_source("second"),
+        make_source("third"),
+    ]
+
+    result = harness.invoke(*(str(source) for source in sources), "--stdout")
+
+    assert result.exit_code == 0
+    saved = sorted(saved_dir.glob("*.md"))
+    expected = "\n\n---\n\n".join(path.read_text(encoding="utf-8") for path in saved)
+    assert result.stdout == expected
+    assert result.stdout.count("\n\n---\n\n") == 2
+    assert not result.stdout.startswith("---")
+
+
+def test_failed_middle_source_continues_saves_successes_and_separates_stdout(
+    harness: Harness,
+    make_source: SourceFactory,
+    saved_dir: Path,
+) -> None:
+    first = make_source("first")
+    middle = make_source("middle")
+    third = make_source("third")
+    harness.gateway.failures[str(middle)] = RuntimeError("private response body")
+
+    result = harness.invoke(
+        str(first),
+        str(middle),
+        str(third),
+        "--stdout",
+        "--format",
+        "md",
+    )
+
+    assert result.exit_code == 1
+    assert [request.source.path for request in harness.gateway.requests] == [
+        first,
+        middle,
+        third,
+    ]
+    saved = sorted(saved_dir.glob("*.md"))
+    assert [path.name.rsplit("-", maxsplit=1)[-1] for path in saved] == [
+        f"{first.name}.md",
+        f"{third.name}.md",
+    ]
+    expected = "\n\n---\n\n".join(path.read_text(encoding="utf-8") for path in saved)
+    assert result.stdout == expected
+    assert str(middle) in result.stderr
+    assert "Unexpected failure" in result.stderr
+    assert "2 succeeded, 1 failed" in result.stderr
+    assert "private response body" not in result.stderr
+
+
+def test_second_identical_invocation_skips_duplicate(
+    harness: Harness, make_source: SourceFactory
+) -> None:
+    source = make_source("sample")
+
+    first = harness.invoke(str(source))
+    assert first.exit_code == 0
+
+    second = harness.invoke(str(source))
+
+    assert second.exit_code == 0
+    assert len(harness.gateway.requests) == 1
+    assert "Skipping duplicate:" in second.stderr
+    assert "Existing:" in second.stderr
+    assert "0 succeeded, 0 failed, 1 skipped" in second.stderr
+
+
+@pytest.mark.parametrize(
+    "damaged_line",
+    [b"\xff\n", b'{"\\u0061":' + b"[" * 200_000 + b"\n"],
+    ids=["invalid-utf-8", "deep-nesting"],
+)
+@pytest.mark.parametrize(
+    ("arguments", "message"),
+    [((), "Skipping duplicate:"), (("--dry-run",), "Would skip (duplicate):")],
+    ids=["real-run", "dry-run"],
+)
+def test_damaged_index_line_does_not_hide_the_other_entries(
+    harness: Harness,
+    make_source: SourceFactory,
+    damaged_line: bytes,
+    arguments: tuple[str, ...],
+    message: str,
+) -> None:
+    source = make_source("sample")
+    harness.invoke(str(source))
+    index_path = harness.output_root / "index.ndjson"
+    index_path.write_bytes(damaged_line + index_path.read_bytes())
+
+    result = harness.invoke(str(source), *arguments)
+
+    assert result.exit_code == 0, result.stderr
+    assert message in result.stderr
+    assert len(harness.gateway.requests) == 1
+
+
+@pytest.mark.parametrize("flag", ["--stdout", "--json"])
+def test_failed_stdout_does_not_repeat_paid_request(
+    harness: Harness, make_source: SourceFactory, monkeypatch: pytest.MonkeyPatch, flag: str
+) -> None:
+    source = make_source("sample")
+
+    def fail_write(self: ConsoleBundle, payload: str) -> None:
+        raise BrokenPipeError("reader closed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ConsoleBundle, "write_stdout", fail_write)
+        first = harness.invoke(str(source), flag)
+
+    assert isinstance(first.exception, BrokenPipeError)
+    second = harness.invoke(str(source), flag)
+    assert second.exit_code == 0
+    assert "Skipping duplicate:" in second.stderr
+    assert len(harness.gateway.requests) == 1
+
+
+def test_force_reprocesses_and_records_a_second_index_entry(
+    harness: Harness, make_source: SourceFactory
+) -> None:
+    source = make_source("sample")
+    harness.invoke(str(source))
+
+    result = harness.invoke("--force", str(source))
+
+    assert result.exit_code == 0
+    assert len(harness.gateway.requests) == 2
+    index_lines = (
+        (harness.output_root / "index.ndjson").read_text(encoding="utf-8").strip().splitlines()
+    )
+    assert len(index_lines) == 2
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://example.test/file.bin?token=config-secret",
+        "https://example.test/config-secret/file.bin",
+        "https://example.test/config-secret",
+    ],
+    ids=["query", "path", "last-path-segment"],
+)
+def test_known_key_in_a_url_or_model_never_reaches_the_index_or_a_file_name(
+    harness: Harness, saved_dir: Path, url: str
+) -> None:
+    result = harness.invoke(url, "--model", "model-config-secret")
+
+    assert result.exit_code == 0, result.stderr
+    index_text = (harness.output_root / "index.ndjson").read_text(encoding="utf-8")
+    assert "config-secret" not in index_text
+    assert "model-[REDACTED]" in index_text
+    assert [path.name for path in saved_dir.iterdir() if "config-secret" in path.name] == []
+
+
+def test_output_dir_with_a_known_key_is_not_indexed(
+    harness: Harness, make_source: SourceFactory, tmp_path: Path
+) -> None:
+    source = make_source("sample")
+    output_dir = tmp_path / "config-secret"
+    unrelated = tmp_path / "[REDACTED]"
+    unrelated.mkdir()
+
+    for _ in range(2):
+        result = harness.invoke(str(source), "--output-dir", str(output_dir), "--stdout")
+        assert result.exit_code == 0, result.stderr
+        assert (
+            "Warning: could not record result for duplicate detection: "
+            "the result path contains an API key." in result.stderr
+        )
+        assert "config-secret" not in result.stderr
+        for saved in output_dir.glob("*.md"):
+            (unrelated / saved.name).write_text("unrelated content", encoding="utf-8")
+
+    assert "unrelated content" not in result.stdout
+    assert len(harness.gateway.requests) == 2
+    assert not (harness.output_root / "index.ndjson").exists()
+
+
+def test_url_with_a_known_key_is_the_same_source_wherever_the_key_comes_from(
+    harness: Harness,
+) -> None:
+    url = "https://example.test/file.bin?token=config-secret"
+    harness.invoke(url)
+    ConfigStore(harness.config_path).unset("api-key")
+    from_environment = {"MISTRAL_API_KEY": "config-secret"}
+
+    same = harness.invoke(url, env=from_environment)
+    preview = harness.invoke(url, "--dry-run", env=from_environment)
+    other = harness.invoke(f"{url}&page=2", env=from_environment)
+
+    assert "Skipping duplicate:" in same.stderr
+    assert "Would skip (duplicate):" in preview.stderr
+    assert "1 succeeded, 0 failed, 0 skipped" in other.stderr
+    assert len(harness.gateway.requests) == 2
+
+
+def test_environment_api_key_takes_precedence_without_leaking(
+    harness: Harness,
+    make_source: SourceFactory,
+) -> None:
+    source = make_source("sample")
+    secret = "environment-secret-value"
+
+    result = harness.invoke(
+        str(source),
+        env={"MISTRAL_API_KEY": secret},
+    )
+
+    assert result.exit_code == 0
+    assert harness.api_keys == [secret]
+    assert secret not in result.stdout + result.stderr
+    assert "config-secret" not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    ("status_code", "message"),
+    [
+        (401, "Authentication failed"),
+        (429, "rate limit"),
+        (None, "Unexpected failure"),
+    ],
+)
+def test_sdk_errors_are_safe_without_body_or_traceback(
+    harness: Harness,
+    make_source: SourceFactory,
+    status_code: int | None,
+    message: str,
+) -> None:
+    secret = "sdk-secret"
+    source = make_source("sample")
+    harness.gateway.failures[str(source)] = FakeSdkError(status_code, secret)
+
+    result = harness.invoke(str(source))
+
+    assert result.exit_code == 1
+    assert message in result.stderr
+    assert "private response body" not in result.stderr
+    assert secret not in result.stderr
+    assert "Traceback" not in result.stderr
+
+
+def test_terminal_controls_cannot_split_secret_in_persisted_markdown_or_stdout(
+    harness: Harness,
+    make_source: SourceFactory,
+    saved_dir: Path,
+) -> None:
+    secret = "mistral-secret-key"
+    payload = "mistral-\x1b[31msecret-key"
+    source = make_source("sample")
+    text = f"before {payload} after"
+    if harness.operation == "ocr":
+        harness.gateway.response = {"pages": [{"index": 0, "markdown": text}]}
+    else:
+        harness.gateway.response = {"text": text}
+
+    result = harness.invoke(
+        str(source),
+        "--stdout",
+        "--format",
+        "md",
+        env={"MISTRAL_API_KEY": secret},
+    )
+
+    saved = next(saved_dir.glob("*.md"))
+    persisted = saved.read_text(encoding="utf-8")
+    assert result.exit_code == 0
+    assert result.stdout == persisted
+    assert secret not in result.stdout + result.stderr + persisted
+    assert "[REDACTED]" in persisted
+
+
+_OUTPUT_DIR_NOTE = (
+    "Note: --output-dir was not used; the existing result stays at the path above. "
+    "Use --force to write a new copy.\n"
+)
+
+
+@pytest.mark.parametrize("extra", [(), ("--json",), ("--stdout",)])
+def test_duplicate_skip_says_output_dir_was_not_used(
+    harness: Harness,
+    make_source: SourceFactory,
+    tmp_path: Path,
+    extra: tuple[str, ...],
+) -> None:
+    source = make_source("sample")
+    output_dir = tmp_path / "custom-output"
+    harness.invoke(str(source))
+
+    result = harness.invoke(str(source), "--output-dir", str(output_dir), *extra)
+
+    assert result.exit_code == 0
+    assert result.stderr.count(_OUTPUT_DIR_NOTE) == 1
+    assert "--output-dir" not in result.stdout
+    assert not output_dir.exists()
+
+
+@pytest.mark.parametrize("quiet", [False, True])
+def test_output_dir_note_is_only_for_a_loud_skip(
+    harness: Harness,
+    make_source: SourceFactory,
+    tmp_path: Path,
+    quiet: bool,
+) -> None:
+    source = make_source("sample")
+    output_dir = str(tmp_path / "custom-output")
+    harness.invoke(str(source))
+
+    if quiet:
+        result = harness.invoke(str(source), "--output-dir", output_dir, "--quiet")
+    else:
+        result = harness.invoke(str(source))
+
+    assert result.exit_code == 0
+    assert "--output-dir" not in result.stderr
+
+
+def test_dry_run_accepts_no_save_without_an_output_stream(
+    harness: Harness,
+    make_source: SourceFactory,
+    saved_dir: Path,
+) -> None:
+    source = make_source("sample")
+
+    result = harness.invoke(str(source), "--dry-run", "--no-save")
+
+    assert result.exit_code == 0, result.stderr
+    assert "Would process:" in result.stderr
+    assert harness.gateway.requests == []
+    assert not saved_dir.exists()
+
+
+def test_dry_run_json_redacts_a_known_key_in_the_request_like_a_real_run(
+    harness: Harness, make_source: SourceFactory
+) -> None:
+    arguments = [str(make_source("sample")), "--json", "--model", "model-config-secret"]
+    if harness.operation == "transcribe":
+        arguments += ["--context-bias", "config-secret", "--context-bias", "plain"]
+
+    new = harness.invoke(*arguments, "--dry-run")
+    real = harness.invoke(*arguments)
+    duplicate = harness.invoke(*arguments, "--dry-run")
+
+    for result in (new, real, duplicate):
+        assert result.exit_code == 0, result.stderr
+        assert "config-secret" not in result.stdout
+    new_record, real_record, duplicate_record = (
+        parse_ndjson(result.stdout)[0] for result in (new, real, duplicate)
+    )
+    assert "duplicate" not in new_record
+    assert "duplicate" in duplicate_record
+    expected = cast("dict[str, JSONValue]", real_record["envelope"])["request"]
+    assert new_record["request"] == duplicate_record["request"] == expected
+
+
+@pytest.mark.parametrize("readable", [True, False])
+def test_dry_run_with_stdout_predicts_the_skip_of_the_real_run(
+    harness: Harness, make_source: SourceFactory, saved_dir: Path, readable: bool
+) -> None:
+    source = make_source("sample")
+    harness.invoke(str(source))
+    if not readable:
+        (markdown,) = saved_dir.glob("*.md")
+        markdown.write_bytes(b"\xff")
+
+    preview = harness.invoke(str(source), "--stdout", "--dry-run")
+    real = harness.invoke(str(source), "--stdout")
+
+    assert preview.stdout == ""
+    assert ("Would skip (duplicate):" in preview.stderr) is readable
+    assert ("Would process:" in preview.stderr) is not readable
+    assert ("Skipping duplicate:" in real.stderr) is readable
+    assert len(harness.gateway.requests) == (1 if readable else 2)
+
+
+@pytest.mark.parametrize("dry_run", [(), ("--dry-run",)])
+def test_empty_source_file_fails_and_later_sources_go_on(
+    harness: Harness,
+    make_source: SourceFactory,
+    tmp_path: Path,
+    dry_run: tuple[str, ...],
+) -> None:
+    empty = tmp_path / ("empty.pdf" if harness.operation == "ocr" else "empty.mp3")
+    empty.touch()
+    later = make_source("later")
+
+    result = harness.invoke(str(empty), str(later), *dry_run)
+
+    assert result.exit_code == 1
+    assert "source file is empty" in result.stderr
+    assert "1 succeeded, 1 failed, 0 skipped." in result.stderr
+    sent = [request.source.path for request in harness.gateway.requests]
+    assert sent == ([] if dry_run else [later])
+
+
+def test_input_error_names_the_source_once(harness: Harness, tmp_path: Path) -> None:
+    source = str(tmp_path / "missing.pdf")
+
+    result = harness.invoke(source, "--json")
+
+    assert result.exit_code == 1
+    assert f"{source}: source path does not exist\n" in result.stderr
+    assert result.stderr.count(source) == 1
+    record = parse_ndjson(result.stdout)[0]
+    assert record["source"] == source
+    assert record["error"] == {
+        "code": "input_error",
+        "message": "source path does not exist",
+        "status_code": None,
+    }
+
+
+@pytest.mark.parametrize(
+    ("stream", "prefix"),
+    [("stderr", "Saved:"), ("stdout", "# "), ("stderr", "Summary:")],
+)
+def test_full_output_stream_preserves_saved_result_and_index(
+    harness: Harness,
+    make_source: SourceFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    stream: str,
+    prefix: str,
+) -> None:
+    source = make_source("sample")
+    write = _NamedTextIOWrapper.write
+    failures = 0
+
+    def fail_write(output: _NamedTextIOWrapper, text: str) -> int:
+        nonlocal failures
+        if output.name == f"<{stream}>" and text.startswith(prefix):
+            failures += 1
+            raise OSError(errno.ENOSPC, "fake full disk")
+        return write(output, text)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(_NamedTextIOWrapper, "write", fail_write)
+        failed = harness.invoke(str(source), "--stdout")
+
+    assert failures == 1
+    assert isinstance(failed.exception, SystemExit)
+    assert failed.exit_code == 1
+    assert failed.stderr.count(f"Error: Could not write to {stream}.\n") == 1
+    assert "Traceback" not in failed.stderr
+    assert list(harness.output_root.rglob("*.md"))
+    assert (harness.output_root / "index.ndjson").is_file()
+    retried = harness.invoke(str(source), "--stdout")
+    assert retried.exit_code == 0
+    assert "Skipping duplicate:" in retried.stderr
+    assert len(harness.gateway.requests) == 1
+
+
+@pytest.mark.parametrize("prefix", ["Processing:", "Warning: duplicate check unavailable"])
+def test_failed_progress_output_is_not_a_source_failure(
+    harness: Harness,
+    make_source: SourceFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    prefix: str,
+) -> None:
+    source = make_source("sample")
+    (harness.output_root / "index.ndjson").mkdir(parents=True)
+    write = _NamedTextIOWrapper.write
+
+    def fail_write(output: _NamedTextIOWrapper, text: str) -> int:
+        if text.startswith(prefix):
+            raise OSError(errno.ENOSPC, "fake full disk")
+        return write(output, text)
+
+    monkeypatch.setattr(_NamedTextIOWrapper, "write", fail_write)
+    result = harness.invoke(str(source), "--json")
+
+    assert result.exit_code == 1
+    assert result.stdout == ""
+    assert result.stderr.endswith("Error: Could not write to stderr.\n")
+    assert f"{source}: " not in result.stderr
+    assert harness.gateway.requests == []
+
+
+@pytest.mark.parametrize("flags", [(), ("--dry-run",)], ids=["run", "dry-run"])
+def test_failed_duplicate_check_fails_only_its_source(
+    harness: Harness,
+    make_source: SourceFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    flags: tuple[str, ...],
+) -> None:
+    first = make_source("first")
+    second = make_source("second")
+    lookup = DedupeIndex.lookup
+    calls = 0
+
+    def fail_once(index: DedupeIndex, **arguments: Any) -> DedupeMatch | None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("fake lookup failure")
+        return lookup(index, **arguments)
+
+    monkeypatch.setattr(DedupeIndex, "lookup", fail_once)
+    result = harness.invoke(str(first), str(second), "--json", *flags)
+
+    assert result.exit_code == 1, result.exception
+    records = parse_ndjson(result.stdout)
+    assert [record.get("status") for record in records[:2]] == [
+        "error",
+        "dry_run" if flags else "ok",
+    ]
+    assert "Summary: 1 succeeded, 1 failed, 0 skipped." in result.stderr
