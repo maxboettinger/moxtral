@@ -1,0 +1,118 @@
+{
+  "schema_version": 1,
+  "created_at": "2026-12-13T09:56:30Z",
+  "git_commit": "0a30421",
+  "git_dirty": false,
+  "machine": {
+    "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+    "machine": "arm64",
+    "python": "3.13.5",
+    "cpu_count": 12
+  },
+  "metrics": {
+    "interpreter_floor_ms": {
+      "unit": "ms",
+      "runs": 20,
+      "median": 17.923,
+      "min": 17.262,
+      "max": 20.453,
+      "iqr": 0.403
+    },
+    "startup_help_ms": {
+      "unit": "ms",
+      "runs": 20,
+      "median": 222.323,
+      "min": 211.74,
+      "max": 233.191,
+      "iqr": 4.343
+    },
+    "startup_version_ms": {
+      "unit": "ms",
+      "runs": 20,
+      "median": 228.718,
+      "min": 211.527,
+      "max": 249.176,
+      "iqr": 7.193
+    },
+    "agent_schema_ms": {
+      "unit": "ms",
+      "runs": 20,
+      "median": 228.474,
+      "min": 221.095,
+      "max": 266.844,
+      "iqr": 6.851
+    },
+    "ocr_dry_run_batch_ms": {
+      "unit": "ms",
+      "runs": 10,
+      "median": 247.1,
+      "min": 220.538,
+      "max": 259.282,
+      "iqr": 18.157
+    },
+    "peak_rss_help_kb": {
+      "unit": "KiB",
+      "runs": 10,
+      "median": 49184.0,
+      "min": 49072.0,
+      "max": 49328.0,
+      "iqr": 132.0
+    },
+    "ocr_batch_fake_gateway_ms": {
+      "unit": "ms",
+      "runs": 10,
+      "median": 257.424,
+      "min": 246.263,
+      "max": 269.395,
+      "iqr": 10.914
+    },
+    "ocr_all_duplicates_ms": {
+      "unit": "ms",
+      "runs": 10,
+      "median": 268.601,
+      "min": 258.664,
+      "max": 282.143,
+      "iqr": 10.359
+    },
+    "transcribe_batch_fake_gateway_ms": {
+      "unit": "ms",
+      "runs": 10,
+      "median": 146.927,
+      "min": 145.278,
+      "max": 152.087,
+      "iqr": 3.58
+    },
+    "test_suite_s": {
+      "unit": "s",
+      "runs": 3,
+      "median": 1.142,
+      "min": 1.133,
+      "max": 1.183,
+      "iqr": 0.025
+    },
+    "build_s": {
+      "unit": "s",
+      "runs": 3,
+      "median": 0.367,
+      "min": 0.352,
+      "max": 0.368,
+      "iqr": 0.008
+    },
+    "wheel_kb": {
+      "unit": "KiB",
+      "runs": 1,
+      "median": 47.452,
+      "min": 47.452,
+      "max": 47.452,
+      "iqr": 0.0
+    },
+    "sdist_kb": {
+      "unit": "KiB",
+      "runs": 1,
+      "median": 81.895,
+      "min": 81.895,
+      "max": 81.895,
+      "iqr": 0.0
+    }
+  }
+}
