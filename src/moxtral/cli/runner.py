@@ -231,6 +231,13 @@ class _Runtime(Generic[RequestT]):
     service: BatchService[RequestT]
 
 
+@dataclass(frozen=True, slots=True)
+class _Duplicate:
+    match: DedupeMatch
+    markdown: str | None
+    """The saved Markdown, read only when --stdout has to repeat it."""
+
+
 def _redact_optional(value: object | None, secrets: tuple[str, ...]) -> str | None:
     return None if value is None else redact(str(value), secrets)
 
@@ -351,10 +358,11 @@ class _BatchRun(Generic[RequestT]):
         require_json = output_format in (OutputFormat.JSON, OutputFormat.BOTH)
         return require_markdown, require_json
 
-    def _find_duplicate(self, *, key: str, fingerprint: str) -> DedupeMatch | None:
+    def _find_duplicate(self, *, key: str, fingerprint: str) -> _Duplicate | None:
+        """Return the saved result that lets this run skip the source, if there is one."""
         require_markdown, require_json = self._required_formats()
         try:
-            return self._index().lookup(
+            match = self._index().lookup(
                 operation=self._plan.operation,
                 content_key=key,
                 request_fingerprint=fingerprint,
@@ -371,6 +379,13 @@ class _BatchRun(Generic[RequestT]):
                     )
                 )
             return None
+        if match is None:
+            return None
+        if not self._options.write_markdown_stdout:
+            return _Duplicate(match, None)
+        markdown = None if match.markdown is None else self._read_existing_markdown(match.markdown)
+        # Without readable Markdown there is nothing to write to stdout, so process the source.
+        return None if markdown is None else _Duplicate(match, markdown)
 
     def _read_existing_markdown(self, path: Path) -> str | None:
         try:
@@ -381,10 +396,10 @@ class _BatchRun(Generic[RequestT]):
     def _emit_duplicate_skip(
         self,
         source_value: str,
-        match: DedupeMatch,
-        existing_markdown: str | None,
+        duplicate: _Duplicate,
         secrets: tuple[str, ...],
     ) -> None:
+        match = duplicate.match
         if not self._options.quiet:
             saved_at_text = format_utc_datetime(match.saved_at)
             line = (
@@ -401,10 +416,10 @@ class _BatchRun(Generic[RequestT]):
                     "Note: --output-dir was not used; the existing result stays at the "
                     "path above. Use --force to write a new copy.\n"
                 )
-        if self._options.write_markdown_stdout and existing_markdown is not None:
+        if duplicate.markdown is not None:
             if self._wrote_document:
                 self._context.consoles.write_stdout(_STDOUT_SEPARATOR)
-            self._context.consoles.write_stdout(safe_terminal_text(existing_markdown, secrets))
+            self._context.consoles.write_stdout(safe_terminal_text(duplicate.markdown, secrets))
             self._wrote_document = True
         if self._options.write_json_stdout:
             self._emit_record(
@@ -417,7 +432,7 @@ class _BatchRun(Generic[RequestT]):
     def _dry_run_source(self, source_value: str, request: RequestT) -> None:
         metadata = self._plan.request_metadata(request)
         secrets = self._secrets()
-        match: DedupeMatch | None = None
+        duplicate: _Duplicate | None = None
         if not self._dedupe.force:
             try:
                 key = content_key(request.source, secrets)
@@ -426,19 +441,19 @@ class _BatchRun(Generic[RequestT]):
                 self._report_failure(error, source_value)
                 self._failures += 1
                 return
-            match = self._find_duplicate(key=key, fingerprint=fingerprint)
+            duplicate = self._find_duplicate(key=key, fingerprint=fingerprint)
 
-        if match is not None:
+        if duplicate is not None:
             if self._options.write_json_stdout:
                 self._emit_record(
                     build_dry_run_record(
                         source=redact(source_value, secrets),
                         request_metadata=redact_json_mapping(metadata, secrets),
-                        duplicate=_existing_result(match, secrets),
+                        duplicate=_existing_result(duplicate.match, secrets),
                     )
                 )
             elif not self._options.quiet:
-                saved_at_text = format_utc_datetime(match.saved_at)
+                saved_at_text = format_utc_datetime(duplicate.match.saved_at)
                 line = (
                     f"Would skip (duplicate): {source_value} "
                     f"(existing result from {saved_at_text}).\n"
@@ -464,30 +479,21 @@ class _BatchRun(Generic[RequestT]):
         secrets = self._secrets()
         key: str | None = None
         fingerprint: str | None = None
-        match: DedupeMatch | None = None
+        duplicate: _Duplicate | None = None
         skip_dedupe_entirely = self._options.no_save and self._dedupe.force
         try:
             if not skip_dedupe_entirely:
                 key = content_key(request.source, secrets)
                 fingerprint = request_fingerprint(metadata)
                 if not self._dedupe.force:
-                    match = self._find_duplicate(key=key, fingerprint=fingerprint)
+                    duplicate = self._find_duplicate(key=key, fingerprint=fingerprint)
         except Exception as error:
             self._report_failure(error, source_value)
             self._failures += 1
             return
 
-        existing_markdown: str | None = None
-        if match is not None and self._options.write_markdown_stdout:
-            existing_markdown = (
-                self._read_existing_markdown(match.markdown) if match.markdown is not None else None
-            )
-            if existing_markdown is None:
-                # Recorded markdown is missing or unreadable: process normally.
-                match = None
-
-        if match is not None:
-            self._emit_duplicate_skip(source_value, match, existing_markdown, secrets)
+        if duplicate is not None:
+            self._emit_duplicate_skip(source_value, duplicate, secrets)
             self._skipped += 1
             return
 

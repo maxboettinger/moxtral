@@ -426,6 +426,26 @@ def test_dry_run_json_redacts_a_known_key_in_the_request_like_a_real_run(
     assert new_record["request"] == duplicate_record["request"] == expected
 
 
+@pytest.mark.parametrize("readable", [True, False])
+def test_dry_run_with_stdout_predicts_the_skip_of_the_real_run(
+    harness: Harness, make_source: SourceFactory, saved_dir: Path, readable: bool
+) -> None:
+    source = make_source("sample")
+    harness.invoke(str(source))
+    if not readable:
+        (markdown,) = saved_dir.glob("*.md")
+        markdown.write_bytes(b"\xff")
+
+    preview = harness.invoke(str(source), "--stdout", "--dry-run")
+    real = harness.invoke(str(source), "--stdout")
+
+    assert preview.stdout == ""
+    assert ("Would skip (duplicate):" in preview.stderr) is readable
+    assert ("Would process:" in preview.stderr) is not readable
+    assert ("Skipping duplicate:" in real.stderr) is readable
+    assert len(harness.gateway.requests) == (1 if readable else 2)
+
+
 @pytest.mark.parametrize("dry_run", [(), ("--dry-run",)])
 def test_empty_source_file_fails_and_later_sources_go_on(
     harness: Harness,
