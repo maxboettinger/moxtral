@@ -39,14 +39,17 @@ CommandName = Literal["ocr", "transcribe"]
 
 @dataclass
 class FakeGateway:
+    operation: CommandName
     response: JSONMapping
     failures: dict[str, BaseException] = field(default_factory=dict)
     requests: list[OcrRequest | TranscriptionRequest] = field(default_factory=list)
 
     def ocr(self, request: OcrRequest) -> JSONMapping:
+        assert self.operation == "ocr"
         return self._respond(request)
 
     def transcribe(self, request: TranscriptionRequest) -> JSONMapping:
+        assert self.operation == "transcribe"
         return self._respond(request)
 
     def _respond(self, request: OcrRequest | TranscriptionRequest) -> JSONMapping:
@@ -95,7 +98,8 @@ def harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: CommandN
     ConfigStore(config_path).set("api-key", "config-secret")
     output_root = tmp_path / "results"
     module = ocr_cli if operation == "ocr" else transcribe_cli
-    gateway = FakeGateway(OCR_RESPONSE if operation == "ocr" else TRANSCRIPTION_RESPONSE)
+    response = OCR_RESPONSE if operation == "ocr" else TRANSCRIPTION_RESPONSE
+    gateway = FakeGateway(operation, response)
     api_keys: list[str] = []
 
     def gateway_factory(api_key: str) -> FakeGateway:
@@ -122,3 +126,15 @@ def parse_ndjson(output: str) -> list[dict[str, JSONValue]]:
     lines = output.splitlines()
     assert all(line == line.encode("ascii", "strict").decode("ascii") for line in lines)
     return [cast("dict[str, JSONValue]", json.loads(line)) for line in lines]
+
+
+def make_pdf(tmp_path: Path, name: str = "sample.pdf") -> Path:
+    path = tmp_path / name
+    path.write_bytes(b"%PDF-1.7\n" + name.encode())
+    return path
+
+
+def make_audio(tmp_path: Path, name: str = "sample.mp3") -> Path:
+    path = tmp_path / name
+    path.write_bytes(b"ID3\x04\x00\x00" + name.encode())
+    return path

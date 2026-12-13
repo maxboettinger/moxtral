@@ -16,6 +16,7 @@ from conftest import (
     FakeGateway,
     FakeSdkError,
     Harness,
+    make_audio,
     parse_ndjson,
 )
 
@@ -28,12 +29,6 @@ from moxtral.models import JSONValue, TranscriptionRequest
 @pytest.fixture
 def operation() -> CommandName:
     return "transcribe"
-
-
-def make_audio(tmp_path: Path, name: str = "sample.mp3") -> Path:
-    path = tmp_path / name
-    path.write_bytes(b"ID3\x04\x00\x00" + name.encode())
-    return path
 
 
 def test_help_describes_sources_options_and_defaults() -> None:
@@ -319,7 +314,7 @@ def test_invalid_source_precedes_missing_key_and_malformed_config(
     def gateway_factory(api_key: str) -> FakeGateway:
         nonlocal called
         called = True
-        return FakeGateway(TRANSCRIPTION_RESPONSE)
+        return FakeGateway("transcribe", TRANSCRIPTION_RESPONSE)
 
     monkeypatch.setattr(transcribe_cli, "create_gateway", gateway_factory)
     result = CliRunner().invoke(
@@ -339,40 +334,6 @@ def test_invalid_source_precedes_missing_key_and_malformed_config(
     assert called is False
 
 
-@pytest.mark.parametrize(
-    ("arguments", "extensions"),
-    [
-        (("--format", "md"), {".md"}),
-        (("--format", "json"), {".json"}),
-        (("--format", "both"), {".md", ".json"}),
-    ],
-)
-def test_format_selects_persisted_files(
-    harness: Harness,
-    tmp_path: Path,
-    arguments: tuple[str, ...],
-    extensions: set[str],
-) -> None:
-    source = make_audio(tmp_path)
-
-    result = harness.invoke(str(source), *arguments)
-
-    assert result.exit_code == 0
-    files = set((harness.output_root / "transcriptions").iterdir())
-    assert {path.suffix for path in files} == extensions
-
-
-def test_custom_output_directory_is_used(harness: Harness, tmp_path: Path) -> None:
-    source = make_audio(tmp_path)
-    output_dir = tmp_path / "custom-output"
-
-    result = harness.invoke(str(source), "--output-dir", str(output_dir))
-
-    assert result.exit_code == 0
-    assert {path.suffix for path in output_dir.iterdir()} == {".md", ".json"}
-    assert not (harness.output_root / "transcriptions").exists()
-
-
 def test_stdout_is_exact_saved_sanitized_markdown_and_still_persists(
     harness: Harness,
     tmp_path: Path,
@@ -390,51 +351,6 @@ def test_stdout_is_exact_saved_sanitized_markdown_and_still_persists(
     assert "\r" not in persisted
     assert "\x00" not in persisted
     assert "beforeredafterreturn" in persisted
-
-
-def test_terminal_controls_cannot_split_secret_in_persisted_markdown_or_stdout(
-    harness: Harness,
-    tmp_path: Path,
-) -> None:
-    secret = "mistral-secret-key"
-    payload = "mistral-\x1b[31msecret-key"
-    source = make_audio(tmp_path)
-    harness.gateway.response = {"text": f"before {payload} after"}
-
-    result = harness.invoke(
-        str(source),
-        "--stdout",
-        "--format",
-        "md",
-        env={"MISTRAL_API_KEY": secret},
-    )
-
-    saved = next((harness.output_root / "transcriptions").glob("*.md"))
-    persisted = saved.read_text(encoding="utf-8")
-    assert result.exit_code == 0
-    assert result.stdout == persisted
-    assert secret not in result.stdout + result.stderr + persisted
-    assert "[REDACTED]" in persisted
-
-
-def test_multiple_stdout_documents_have_one_separator_between_successes(
-    harness: Harness,
-    tmp_path: Path,
-) -> None:
-    sources = [
-        make_audio(tmp_path, "first.mp3"),
-        make_audio(tmp_path, "second.mp3"),
-        make_audio(tmp_path, "third.mp3"),
-    ]
-
-    result = harness.invoke(*(str(source) for source in sources), "--stdout")
-
-    assert result.exit_code == 0
-    saved = sorted((harness.output_root / "transcriptions").glob("*.md"))
-    expected = "\n\n---\n\n".join(path.read_text(encoding="utf-8") for path in saved)
-    assert result.stdout == expected
-    assert result.stdout.count("\n\n---\n\n") == 2
-    assert not result.stdout.startswith("---")
 
 
 def test_diarized_timestamp_segments_render_readable_markdown(
@@ -472,43 +388,6 @@ def test_diarized_timestamp_segments_render_readable_markdown(
     assert "\nfallback\n" not in result.stdout
 
 
-def test_failed_middle_source_continues_saves_successes_and_separates_stdout(
-    harness: Harness,
-    tmp_path: Path,
-) -> None:
-    first = make_audio(tmp_path, "first.mp3")
-    middle = make_audio(tmp_path, "middle.mp3")
-    third = make_audio(tmp_path, "third.mp3")
-    harness.gateway.failures[str(middle)] = RuntimeError("private response body")
-
-    result = harness.invoke(
-        str(first),
-        str(middle),
-        str(third),
-        "--stdout",
-        "--format",
-        "md",
-    )
-
-    assert result.exit_code == 1
-    assert [request.source.path for request in harness.gateway.requests] == [
-        first,
-        middle,
-        third,
-    ]
-    saved = sorted((harness.output_root / "transcriptions").glob("*.md"))
-    assert [path.name.rsplit("-", maxsplit=1)[-1] for path in saved] == [
-        "first.mp3.md",
-        "third.mp3.md",
-    ]
-    expected = "\n\n---\n\n".join(path.read_text(encoding="utf-8") for path in saved)
-    assert result.stdout == expected
-    assert str(middle) in result.stderr
-    assert "Unexpected failure" in result.stderr
-    assert "2 succeeded, 1 failed" in result.stderr
-    assert "private response body" not in result.stderr
-
-
 @pytest.mark.parametrize("debug", [False, True])
 def test_pre_runtime_invalid_source_redacts_control_containing_environment_key(
     tmp_path: Path,
@@ -536,21 +415,6 @@ def test_pre_runtime_invalid_source_redacts_control_containing_environment_key(
     assert "abcdef" not in result.stderr
     assert "[REDACTED]" in result.stderr
     assert ("Traceback" in result.stderr) is debug
-
-
-def test_environment_api_key_takes_precedence_without_leaking(
-    harness: Harness,
-    tmp_path: Path,
-) -> None:
-    source = make_audio(tmp_path)
-    secret = "environment-secret-value"
-
-    result = harness.invoke(str(source), env={"MISTRAL_API_KEY": secret})
-
-    assert result.exit_code == 0
-    assert harness.api_keys == [secret]
-    assert secret not in result.stdout + result.stderr
-    assert "config-secret" not in result.stdout + result.stderr
 
 
 def test_api_key_is_recursively_redacted_from_persistence_and_stdout(
@@ -596,33 +460,6 @@ def test_config_error_message_is_redacted(
     assert "upstream accidentally included [REDACTED]" in result.stderr
 
 
-@pytest.mark.parametrize(
-    ("status_code", "message"),
-    [
-        (401, "Authentication failed"),
-        (429, "rate limit"),
-        (None, "Unexpected failure"),
-    ],
-)
-def test_sdk_errors_are_safe_without_body_or_traceback(
-    harness: Harness,
-    tmp_path: Path,
-    status_code: int | None,
-    message: str,
-) -> None:
-    secret = "sdk-secret"
-    source = make_audio(tmp_path)
-    harness.gateway.failures[str(source)] = FakeSdkError(status_code, secret)
-
-    result = harness.invoke(str(source))
-
-    assert result.exit_code == 1
-    assert message in result.stderr
-    assert "private response body" not in result.stderr
-    assert secret not in result.stderr
-    assert "Traceback" not in result.stderr
-
-
 def test_debug_traceback_is_redacted_and_stays_on_stderr(
     harness: Harness,
     tmp_path: Path,
@@ -650,22 +487,6 @@ def test_debug_traceback_is_redacted_and_stays_on_stderr(
     assert str(source) in result.stderr
     assert "[REDACTED]" in result.stderr
     assert api_key not in result.stderr
-
-
-def test_keyboard_interrupt_aborts_and_does_not_process_later_sources(
-    harness: Harness,
-    tmp_path: Path,
-) -> None:
-    first = make_audio(tmp_path, "first.mp3")
-    later = make_audio(tmp_path, "later.mp3")
-    harness.gateway.failures[str(first)] = KeyboardInterrupt()
-
-    result = harness.invoke(str(first), str(later))
-
-    assert result.exit_code != 0
-    assert "Aborted!" in result.stderr
-    assert [request.source.path for request in harness.gateway.requests] == [first]
-    assert not (harness.output_root / "transcriptions").exists()
 
 
 def test_json_emits_records_and_summary(harness: Harness, tmp_path: Path) -> None:
@@ -729,21 +550,6 @@ def test_quiet_suppresses_progress_lines(harness: Harness, tmp_path: Path) -> No
     assert result.stderr == ""
 
 
-def test_second_identical_invocation_skips_duplicate(harness: Harness, tmp_path: Path) -> None:
-    source = make_audio(tmp_path)
-
-    first = harness.invoke(str(source))
-    assert first.exit_code == 0
-
-    second = harness.invoke(str(source))
-
-    assert second.exit_code == 0
-    assert len(harness.gateway.requests) == 1
-    assert "Skipping duplicate:" in second.stderr
-    assert "Existing:" in second.stderr
-    assert "0 succeeded, 0 failed, 1 skipped" in second.stderr
-
-
 def test_duplicate_skip_never_resolves_api_key(harness: Harness, tmp_path: Path) -> None:
     source = make_audio(tmp_path)
     first = harness.invoke(str(source))
@@ -756,22 +562,6 @@ def test_duplicate_skip_never_resolves_api_key(harness: Harness, tmp_path: Path)
     assert second.exit_code == 0
     assert harness.api_keys == ["config-secret"]
     assert len(harness.gateway.requests) == 1
-
-
-def test_force_reprocesses_and_records_a_second_index_entry(
-    harness: Harness, tmp_path: Path
-) -> None:
-    source = make_audio(tmp_path)
-    harness.invoke(str(source))
-
-    result = harness.invoke("--force", str(source))
-
-    assert result.exit_code == 0
-    assert len(harness.gateway.requests) == 2
-    index_lines = (
-        (harness.output_root / "index.ndjson").read_text(encoding="utf-8").strip().splitlines()
-    )
-    assert len(index_lines) == 2
 
 
 def test_same_filename_different_bytes_is_not_a_duplicate(harness: Harness, tmp_path: Path) -> None:

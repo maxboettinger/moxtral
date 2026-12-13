@@ -1,0 +1,251 @@
+from __future__ import annotations
+
+from collections.abc import Callable
+from pathlib import Path
+from typing import cast
+
+import pytest
+from conftest import CommandName, FakeSdkError, Harness, make_audio, make_pdf
+
+SourceFactory = Callable[[str], Path]
+
+
+@pytest.fixture(params=["ocr", "transcribe"])
+def operation(request: pytest.FixtureRequest) -> CommandName:
+    return cast(CommandName, request.param)
+
+
+@pytest.fixture
+def make_source(tmp_path: Path, operation: CommandName) -> SourceFactory:
+    def write_source(stem: str) -> Path:
+        if operation == "ocr":
+            return make_pdf(tmp_path, f"{stem}.pdf")
+        return make_audio(tmp_path, f"{stem}.mp3")
+
+    return write_source
+
+
+@pytest.fixture
+def saved_dir(harness: Harness) -> Path:
+    return harness.output_root / ("ocr" if harness.operation == "ocr" else "transcriptions")
+
+
+@pytest.mark.parametrize(
+    ("arguments", "extensions"),
+    [
+        (("--format", "md"), {".md"}),
+        (("--format", "json"), {".json"}),
+        (("--format", "both"), {".md", ".json"}),
+    ],
+)
+def test_format_selects_persisted_files(
+    harness: Harness,
+    make_source: SourceFactory,
+    saved_dir: Path,
+    arguments: tuple[str, ...],
+    extensions: set[str],
+) -> None:
+    source = make_source("sample")
+
+    result = harness.invoke(str(source), *arguments)
+
+    assert result.exit_code == 0
+    files = set(saved_dir.iterdir())
+    assert {path.suffix for path in files} == extensions
+
+
+def test_custom_output_directory_is_used(
+    harness: Harness, make_source: SourceFactory, saved_dir: Path, tmp_path: Path
+) -> None:
+    source = make_source("sample")
+    output_dir = tmp_path / "custom-output"
+
+    result = harness.invoke(str(source), "--output-dir", str(output_dir))
+
+    assert result.exit_code == 0
+    assert {path.suffix for path in output_dir.iterdir()} == {".md", ".json"}
+    assert not saved_dir.exists()
+
+
+def test_keyboard_interrupt_aborts_and_does_not_process_later_sources(
+    harness: Harness,
+    make_source: SourceFactory,
+    saved_dir: Path,
+) -> None:
+    first = make_source("first")
+    later = make_source("later")
+    harness.gateway.failures[str(first)] = KeyboardInterrupt()
+
+    result = harness.invoke(str(first), str(later))
+
+    assert result.exit_code != 0
+    assert "Aborted!" in result.stderr
+    assert [request.source.path for request in harness.gateway.requests] == [first]
+    assert not saved_dir.exists()
+
+
+def test_multiple_stdout_documents_have_one_separator_between_successes(
+    harness: Harness,
+    make_source: SourceFactory,
+    saved_dir: Path,
+) -> None:
+    sources = [
+        make_source("first"),
+        make_source("second"),
+        make_source("third"),
+    ]
+
+    result = harness.invoke(*(str(source) for source in sources), "--stdout")
+
+    assert result.exit_code == 0
+    saved = sorted(saved_dir.glob("*.md"))
+    expected = "\n\n---\n\n".join(path.read_text(encoding="utf-8") for path in saved)
+    assert result.stdout == expected
+    assert result.stdout.count("\n\n---\n\n") == 2
+    assert not result.stdout.startswith("---")
+
+
+def test_failed_middle_source_continues_saves_successes_and_separates_stdout(
+    harness: Harness,
+    make_source: SourceFactory,
+    saved_dir: Path,
+) -> None:
+    first = make_source("first")
+    middle = make_source("middle")
+    third = make_source("third")
+    harness.gateway.failures[str(middle)] = RuntimeError("private response body")
+
+    result = harness.invoke(
+        str(first),
+        str(middle),
+        str(third),
+        "--stdout",
+        "--format",
+        "md",
+    )
+
+    assert result.exit_code == 1
+    assert [request.source.path for request in harness.gateway.requests] == [
+        first,
+        middle,
+        third,
+    ]
+    saved = sorted(saved_dir.glob("*.md"))
+    assert [path.name.rsplit("-", maxsplit=1)[-1] for path in saved] == [
+        f"{first.name}.md",
+        f"{third.name}.md",
+    ]
+    expected = "\n\n---\n\n".join(path.read_text(encoding="utf-8") for path in saved)
+    assert result.stdout == expected
+    assert str(middle) in result.stderr
+    assert "Unexpected failure" in result.stderr
+    assert "2 succeeded, 1 failed" in result.stderr
+    assert "private response body" not in result.stderr
+
+
+def test_second_identical_invocation_skips_duplicate(
+    harness: Harness, make_source: SourceFactory
+) -> None:
+    source = make_source("sample")
+
+    first = harness.invoke(str(source))
+    assert first.exit_code == 0
+
+    second = harness.invoke(str(source))
+
+    assert second.exit_code == 0
+    assert len(harness.gateway.requests) == 1
+    assert "Skipping duplicate:" in second.stderr
+    assert "Existing:" in second.stderr
+    assert "0 succeeded, 0 failed, 1 skipped" in second.stderr
+
+
+def test_force_reprocesses_and_records_a_second_index_entry(
+    harness: Harness, make_source: SourceFactory
+) -> None:
+    source = make_source("sample")
+    harness.invoke(str(source))
+
+    result = harness.invoke("--force", str(source))
+
+    assert result.exit_code == 0
+    assert len(harness.gateway.requests) == 2
+    index_lines = (
+        (harness.output_root / "index.ndjson").read_text(encoding="utf-8").strip().splitlines()
+    )
+    assert len(index_lines) == 2
+
+
+def test_environment_api_key_takes_precedence_without_leaking(
+    harness: Harness,
+    make_source: SourceFactory,
+) -> None:
+    source = make_source("sample")
+    secret = "environment-secret-value"
+
+    result = harness.invoke(
+        str(source),
+        env={"MISTRAL_API_KEY": secret},
+    )
+
+    assert result.exit_code == 0
+    assert harness.api_keys == [secret]
+    assert secret not in result.stdout + result.stderr
+    assert "config-secret" not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    ("status_code", "message"),
+    [
+        (401, "Authentication failed"),
+        (429, "rate limit"),
+        (None, "Unexpected failure"),
+    ],
+)
+def test_sdk_errors_are_safe_without_body_or_traceback(
+    harness: Harness,
+    make_source: SourceFactory,
+    status_code: int | None,
+    message: str,
+) -> None:
+    secret = "sdk-secret"
+    source = make_source("sample")
+    harness.gateway.failures[str(source)] = FakeSdkError(status_code, secret)
+
+    result = harness.invoke(str(source))
+
+    assert result.exit_code == 1
+    assert message in result.stderr
+    assert "private response body" not in result.stderr
+    assert secret not in result.stderr
+    assert "Traceback" not in result.stderr
+
+
+def test_terminal_controls_cannot_split_secret_in_persisted_markdown_or_stdout(
+    harness: Harness,
+    make_source: SourceFactory,
+    saved_dir: Path,
+) -> None:
+    secret = "mistral-secret-key"
+    payload = "mistral-\x1b[31msecret-key"
+    source = make_source("sample")
+    text = f"before {payload} after"
+    if harness.operation == "ocr":
+        harness.gateway.response = {"pages": [{"index": 0, "markdown": text}]}
+    else:
+        harness.gateway.response = {"text": text}
+
+    result = harness.invoke(
+        str(source),
+        "--stdout",
+        "--format",
+        "md",
+        env={"MISTRAL_API_KEY": secret},
+    )
+
+    saved = next(saved_dir.glob("*.md"))
+    persisted = saved.read_text(encoding="utf-8")
+    assert result.exit_code == 0
+    assert result.stdout == persisted
+    assert secret not in result.stdout + result.stderr + persisted
+    assert "[REDACTED]" in persisted
