@@ -23,6 +23,13 @@ def test_agent_prints_usage_guide() -> None:
         assert expected in result.stdout
 
 
+def test_agent_replaces_unencodable_characters_on_ascii_stdout() -> None:
+    result = CliRunner(charset="ascii").invoke(cli, ["agent"])
+
+    assert result.exit_code == 0, result.exception
+    assert result.stdout_bytes.startswith(b"# moxtral CLI ? agent usage guide")
+
+
 def test_agent_schema_prints_record_json_schema() -> None:
     result = CliRunner().invoke(cli, ["agent", "--schema"])
 

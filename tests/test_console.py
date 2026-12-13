@@ -4,6 +4,8 @@ import random
 import sys
 from io import StringIO
 
+import pytest
+
 from moxtral.console import (
     ConsoleBundle,
     _strip_terminal_controls,
@@ -115,3 +117,12 @@ def test_production_factory_uses_the_process_standard_streams() -> None:
 
     assert consoles.stdout is sys.stdout
     assert consoles.stderr is sys.stderr
+
+
+def test_factory_accepts_stdout_without_reconfigure(monkeypatch: pytest.MonkeyPatch) -> None:
+    stdout = StringIO()
+    monkeypatch.setattr(sys, "stdout", stdout)
+
+    create_console_bundle().write_stdout("é中")
+
+    assert stdout.getvalue() == "é中"

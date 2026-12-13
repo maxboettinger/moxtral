@@ -129,4 +129,7 @@ class ConsoleBundle:
 
 def create_console_bundle() -> ConsoleBundle:
     """Create the bundle over the process standard streams."""
+    reconfigure = getattr(sys.stdout, "reconfigure", None)
+    if callable(reconfigure):
+        reconfigure(errors="replace")
     return ConsoleBundle(stdout=sys.stdout, stderr=sys.stderr)

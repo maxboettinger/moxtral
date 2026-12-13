@@ -57,6 +57,22 @@ def test_help_describes_sources_options_and_defaults() -> None:
     assert "300" in result.stdout
 
 
+def test_ascii_stdout_replaces_unencodable_text_but_preserves_saved_markdown(
+    harness: Harness, tmp_path: Path
+) -> None:
+    source = make_pdf(tmp_path)
+    harness.gateway.response = {"pages": [{"index": 0, "markdown": "text é中"}]}
+
+    result = CliRunner(charset="ascii").invoke(
+        cli, ["--config", str(harness.config_path), "ocr", "--stdout", str(source)]
+    )
+
+    assert result.exit_code == 0, result.exception
+    assert b"text ??" in result.stdout_bytes
+    saved = next((harness.output_root / "ocr").glob("*.md"))
+    assert "text é中" in saved.read_text(encoding="utf-8")
+
+
 def test_local_pdf_defaults_save_both_readable_markdown_and_json(
     harness: Harness,
     tmp_path: Path,
