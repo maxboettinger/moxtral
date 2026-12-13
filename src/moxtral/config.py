@@ -23,8 +23,12 @@ def _set_posix_mode(path: Path, mode: int) -> None:
         path.chmod(mode)
 
 
-def create_private_directories(path: Path) -> None:
-    """Create missing directories privately and repair only the default data directory."""
+def create_private_directories(path: Path, *, require_private: bool = False) -> None:
+    """Create missing directories privately and repair only the default data directory.
+
+    A failed chmod is ignored unless `require_private` is set, which makes it an OSError
+    for a newly created directory.
+    """
     if os.name == "posix":
         base = Path("~/.moxtral").expanduser()
         if path == base or path.parent == base:
@@ -50,7 +54,11 @@ def create_private_directories(path: Path) -> None:
             if not directory.is_dir():
                 raise
         else:
-            _set_posix_mode(directory, 0o700)
+            try:
+                _set_posix_mode(directory, 0o700)
+            except OSError:
+                if require_private:
+                    raise
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,7 +158,7 @@ class ConfigStore:
 
         parent = self.path.parent
         try:
-            create_private_directories(parent)
+            create_private_directories(parent, require_private=True)
         except OSError as error:
             raise ConfigError(
                 f"Could not prepare configuration directory {parent}: {error}"

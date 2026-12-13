@@ -90,6 +90,22 @@ def test_set_repairs_existing_default_directory(
     assert stat.S_IMODE(base.stat().st_mode) == 0o700
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX directory modes")
+def test_set_fails_when_a_new_config_directory_cannot_be_made_private(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def deny(path: Path, mode: int) -> None:
+        raise PermissionError("chmod denied")
+
+    monkeypatch.setattr(Path, "chmod", deny)
+    path = tmp_path / "new" / "config.toml"
+
+    with pytest.raises(ConfigError, match="Could not prepare configuration directory"):
+        ConfigStore(path).set("api-key", "secret")
+
+    assert not path.exists()
+
+
 def test_set_preserves_existing_parent_mode_and_repairs_file_mode(
     tmp_path: Path,
 ) -> None:

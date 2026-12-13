@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import cast
 
@@ -22,6 +23,7 @@ from moxtral.cli.main import cli
 from moxtral.config import ConfigStore
 from moxtral.errors import ConfigError
 from moxtral.models import JSONValue, OcrRequest
+from moxtral.storage import ResultStore
 
 
 @pytest.fixture
@@ -866,3 +868,28 @@ def test_differently_named_sources_have_distinct_content_and_are_not_duplicates(
     assert result.exit_code == 0
     assert len(harness.gateway.requests) == 2
     assert "Skipping duplicate:" not in result.stderr
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX directory modes")
+@pytest.mark.parametrize("use_output_dir", [False, True], ids=["default", "output-dir"])
+def test_denied_chmod_on_new_data_directory_keeps_the_paid_result_and_index(
+    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, use_output_dir: bool
+) -> None:
+    source = make_pdf(tmp_path)
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(ocr_cli, "create_result_store", ResultStore)
+
+    def deny(path: Path, mode: int) -> None:
+        raise PermissionError("chmod denied")
+
+    monkeypatch.setattr(Path, "chmod", deny)
+    output = ["--output-dir", str(tmp_path / "out")] if use_output_dir else []
+
+    result = harness.invoke(*output, str(source))
+
+    assert result.exit_code == 0, result.stderr
+    saved_dir = tmp_path / "out" if use_output_dir else home / ".moxtral" / "ocr"
+    assert len(list(saved_dir.glob("*.json"))) == 1
+    assert (home / ".moxtral" / "index.ndjson").read_text(encoding="utf-8").count("\n") == 1
