@@ -110,7 +110,9 @@ def translate_exception(error: Exception) -> MoxtralError:
     status_code = _status_code(error)
     if status_code is not None:
         return _api_error(status_code)
-    return MoxtralError("Unexpected failure. Run again with --debug for details.")
+    return MoxtralError(
+        "Unexpected failure. Run again with 'moxtral --debug <command> ...' for details."
+    )
 
 
 def error_code(error: MoxtralError) -> str:

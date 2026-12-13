@@ -113,7 +113,10 @@ def test_translate_exception_hides_unknown_exception_details() -> None:
     translated = translate_exception(RuntimeError("response body with credentials"))
 
     assert type(translated) is MoxtralError
-    assert str(translated) == "Unexpected failure. Run again with --debug for details."
+    assert str(translated) == (
+        "Unexpected failure. Run again with 'moxtral --debug <command> ...' for details."
+    )
+    assert errors_module.error_code(translated) == "unexpected_error"
     assert "credentials" not in str(translated)
 
 
