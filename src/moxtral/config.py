@@ -68,6 +68,19 @@ def create_private_directories(path: Path, *, require_private: bool = False) -> 
                     raise
 
 
+def check_data_directory(path: Path) -> None:
+    """Raise ConfigError unless `path` is a directory or can be created as one."""
+    for candidate in (path, *path.parents):
+        if not os.path.lexists(candidate):
+            continue
+        try:
+            if candidate.is_dir():
+                return
+        except OSError as error:
+            raise ConfigError(f"The data folder {path} cannot be used: {error}") from error
+        raise ConfigError(f"The data folder {path} cannot be used: {candidate} is not a directory.")
+
+
 @dataclass(frozen=True, slots=True)
 class AppConfig:
     config_version: int = 1

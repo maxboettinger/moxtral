@@ -113,7 +113,9 @@ error (exit 2, no NDJSON). The factory returns a builder that adds each source.
 source, never stops later sources), a duplicate check (`dedupe.DedupeIndex`)
 that runs before API-key and runtime setup so an all-duplicate batch needs no
 key, a copy of the saved files into `--output-dir` on a duplicate skip
-(`ResultStore.copy`), lazy API-key and runtime setup for the rest,
+(`ResultStore.copy`, only from a match whose selected files are readable),
+lazy setup for the rest (a data folder that is a file or a dangling symlink is a
+setup failure, unless `--no-save`; then the API key and the runtime),
 `ResultStore.prepare` once before the first paid call (not with `--no-save`),
 dry-run short-circuiting (which allows `--no-save` and counts would-be duplicates
 under `skipped`), recording the dedupe index before stdout emission, and the exit-code decision

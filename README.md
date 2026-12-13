@@ -254,7 +254,9 @@ exists — no charge, no network call:
   (default `30`).
 - **Coverage**: the existing files must still be on disk and satisfy this
   run's `--format`/`--stdout` needs — a Markdown-only save doesn't dedupe a
-  run that also needs the JSON envelope.
+  run that also needs the JSON envelope. With `--stdout` or `--output-dir`, the
+  files this run uses must also be readable; otherwise the next older match is
+  used, and without one the source is processed.
 
 A skip prints `Skipping duplicate: SOURCE (existing result from TIMESTAMP;
 use --force to reprocess).` plus one `Existing: PATH` line per artifact on
@@ -307,7 +309,7 @@ Exit codes are part of the stable contract:
 | `0` | Every source succeeded or was skipped as a duplicate (or validated under `--dry-run`). |
 | `1` | At least one source failed. |
 | `2` | Usage error: a bad flag, choice, or flag combination, or a bad option value such as `--pages` or an incompatible `--timestamps`. It fails once before any source and writes no NDJSON to stdout. |
-| `3` | Setup failure: missing API key or unreadable config, in `ocr`, `transcribe`, and the `config` subcommands. `--dry-run` needs no API key and ignores config errors. |
+| `3` | Setup failure: missing API key, unreadable config, or a data folder (`MOXTRAL_HOME` or `~/.moxtral`) that is a file or a dangling symlink, in `ocr`, `transcribe`, and the `config` subcommands. `--dry-run` needs no API key and ignores config errors. |
 | `130` | Ctrl-C, in every command. |
 
 For LLM agents and other tooling, `moxtral agent` prints a compact usage guide

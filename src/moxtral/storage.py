@@ -5,7 +5,7 @@ import os
 import re
 import stat
 import tempfile
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -205,6 +205,19 @@ def _is_within(path: Path, directory: Path) -> bool:
         return False
 
 
+def read_saved(saved: SavedResult) -> dict[str, bytes]:
+    """Read the saved files, keyed "markdown" and "json" like the fields of `saved`."""
+    contents: dict[str, bytes] = {}
+    for key, path in (("markdown", saved.markdown), ("json", saved.json)):
+        if path is None:
+            continue
+        try:
+            contents[key] = path.read_bytes()
+        except OSError as error:
+            raise PersistenceError(f"Could not read saved result '{path}': {error}.") from error
+    return contents
+
+
 class ResultStore:
     def __init__(
         self,
@@ -336,24 +349,24 @@ class ResultStore:
         finally:
             _unlink_quietly(temps.values())
 
-    def copy(self, operation: Operation, saved: SavedResult, output_dir: Path) -> SavedResult:
+    def copy(
+        self,
+        operation: Operation,
+        saved: SavedResult,
+        contents: Mapping[str, bytes],
+        output_dir: Path,
+    ) -> SavedResult:
         """Copy saved result files into `output_dir` under their names, never overwriting.
 
-        A file of that name with the same content counts as the copy. Other content moves
-        every file of the pair to the next collision suffix.
+        `contents` is what `read_saved(saved)` returned. A file of that name with the same
+        content counts as the copy. Other content moves every file of the pair to the next
+        collision suffix.
         """
         files = {
             key: path
             for key, path in (("markdown", saved.markdown), ("json", saved.json))
             if path is not None
         }
-        contents: dict[str, bytes] = {}
-        for key, path in files.items():
-            try:
-                contents[key] = path.read_bytes()
-            except OSError as error:
-                raise PersistenceError(f"Could not read saved result '{path}': {error}.") from error
-
         directory = self._create_directory(operation, output_dir)
         names = {key: path.name for key, path in files.items()}
         name_max = _name_max(directory)

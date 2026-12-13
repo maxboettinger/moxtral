@@ -65,7 +65,7 @@ default or `schema.record_schema()` when `--schema` is passed.
 ```
 build_request (resolve_source + the validated builder) ─▶ [unless --force] index.lookup() — a
    match skips the source (copying its files to --output-dir) ─▶ else lazily build
-   _Runtime: resolve api key, create service ─▶ store.prepare (once) ─▶
+   _Runtime: check the data folder, resolve api key, create service ─▶ store.prepare (once) ─▶
    service.run ─▶ redact_result ─▶ format_*_markdown ─▶
    store.save ─▶ index.record() ─▶ print "Saved:" paths (stderr) ─▶ stdout (--stdout or --json)
 ```
@@ -79,7 +79,12 @@ recency (`--dedupe-window`), and artifact coverage skips the source: a
 `--stdout`, and a `status: "skipped"` record under `--json`. With `--output-dir`,
 `ResultStore.copy()` first copies the saved files that `--format` selects into
 that directory (a failed copy fails the source with `persistence_error`), and the
-record's `saved` object names the copies. The source is never sent to the API. The `_Runtime` (secrets, service) is still created lazily, on
+record's `saved` object names the copies. The `accept` predicate of the lookup
+reads those files (`read_saved()`), so a match whose files cannot be read gives
+way to an older one, in a dry run too. Unless `--no-save`, the `_Runtime` setup
+first checks that the data folder is a directory or can be created
+(`config.check_data_directory()`); a file or a dangling symlink there is a setup
+failure, because the index could not record a paid result. The source is never sent to the API. The `_Runtime` (secrets, service) is still created lazily, on
 the first source that is neither invalid nor a duplicate, so a batch that is
 entirely duplicates or invalid never resolves a key. After `store.save()`, the
 index is recorded before writing `Saved:` lines or stdout so an early pipe close

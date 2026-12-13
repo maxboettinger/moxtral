@@ -17,7 +17,7 @@ from moxtral.models import (
     SavedResult,
     SourceKind,
 )
-from moxtral.storage import ResultStore
+from moxtral.storage import ResultStore, read_saved
 
 
 def fixed_clock() -> datetime:
@@ -463,11 +463,15 @@ def _saved_pair(directory: Path, name: str = "20260702T123456.123456Z-input.pdf"
     return SavedResult(markdown=markdown, json=json_path)
 
 
+def _copy(saved: SavedResult, output_dir: Path) -> SavedResult:
+    return ResultStore().copy(Operation.OCR, saved, read_saved(saved), output_dir)
+
+
 def test_copy_keeps_the_names_privately_and_leaves_no_temp_file(tmp_path: Path) -> None:
     saved = _saved_pair(tmp_path / "saved")
     output_dir = tmp_path / "out"
 
-    copies = ResultStore().copy(Operation.OCR, saved, output_dir)
+    copies = _copy(saved, output_dir)
 
     assert copies == SavedResult(
         markdown=output_dir / "20260702T123456.123456Z-input.pdf.md",
@@ -485,12 +489,12 @@ def test_copy_keeps_the_names_privately_and_leaves_no_temp_file(tmp_path: Path) 
 
 def test_copy_counts_a_file_with_the_same_content_and_writes_nothing(tmp_path: Path) -> None:
     saved = _saved_pair(tmp_path / "saved")
-    first = ResultStore().copy(Operation.OCR, saved, tmp_path / "out")
+    first = _copy(saved, tmp_path / "out")
     assert first.markdown is not None
     inode = first.markdown.stat().st_ino
 
-    again = ResultStore().copy(Operation.OCR, saved, tmp_path / "out")
-    in_place = ResultStore().copy(Operation.OCR, saved, tmp_path / "saved")
+    again = _copy(saved, tmp_path / "out")
+    in_place = _copy(saved, tmp_path / "saved")
 
     assert again == first
     assert first.markdown.stat().st_ino == inode
@@ -504,7 +508,7 @@ def test_copy_uses_one_collision_suffix_for_both_files_of_a_pair(tmp_path: Path)
     output_dir.mkdir()
     (output_dir / "20260702T123456.123456Z-input.pdf.json").write_text("other", encoding="utf-8")
 
-    copies = ResultStore().copy(Operation.OCR, saved, output_dir)
+    copies = _copy(saved, output_dir)
 
     assert copies == SavedResult(
         markdown=output_dir / "20260702T123456.123456Z-1-input.pdf.md",
@@ -517,7 +521,7 @@ def test_copy_uses_one_collision_suffix_for_both_files_of_a_pair(tmp_path: Path)
 def test_copy_of_one_format_leaves_the_other_out(tmp_path: Path) -> None:
     saved = _saved_pair(tmp_path / "saved")
 
-    copies = ResultStore().copy(Operation.OCR, SavedResult(json=saved.json), tmp_path / "out")
+    copies = _copy(SavedResult(json=saved.json), tmp_path / "out")
 
     assert copies.markdown is None
     assert [path.name for path in (tmp_path / "out").iterdir()] == [
@@ -525,17 +529,13 @@ def test_copy_of_one_format_leaves_the_other_out(tmp_path: Path) -> None:
     ]
 
 
-def test_copy_of_a_missing_file_fails_without_writing(tmp_path: Path) -> None:
+def test_read_saved_of_a_missing_file_fails(tmp_path: Path) -> None:
     saved = _saved_pair(tmp_path / "saved")
     assert saved.json is not None
     saved.json.unlink()
-    output_dir = tmp_path / "out"
-    output_dir.mkdir()
 
     with pytest.raises(PersistenceError, match="Could not read saved result"):
-        ResultStore().copy(Operation.OCR, saved, output_dir)
-
-    assert list(output_dir.iterdir()) == []
+        read_saved(saved)
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX directory modes")
@@ -584,7 +584,7 @@ def test_copy_does_not_count_a_symlink_as_the_copy(tmp_path: Path) -> None:
     output_dir.mkdir()
     (output_dir / saved.markdown.name).symlink_to(saved.markdown)
 
-    copies = ResultStore().copy(Operation.OCR, saved, output_dir)
+    copies = _copy(saved, output_dir)
 
     assert copies.markdown == output_dir / "20260702T123456.123456Z-1-input.pdf.md"
     assert not copies.markdown.is_symlink()
@@ -598,7 +598,7 @@ def test_copy_treats_a_named_pipe_as_a_collision(tmp_path: Path) -> None:
     output_dir.mkdir()
     os.mkfifo(output_dir / saved.markdown.name)
 
-    copies = ResultStore().copy(Operation.OCR, saved, output_dir)
+    copies = _copy(saved, output_dir)
 
     assert copies.markdown == output_dir / "20260702T123456.123456Z-1-input.pdf.md"
 
@@ -614,7 +614,7 @@ def test_copy_with_a_collision_suffix_fits_a_long_saved_name(tmp_path: Path) -> 
     output_dir.mkdir()
     (output_dir / saved.markdown.name).write_text("other", encoding="utf-8")
 
-    copies = ResultStore().copy(Operation.OCR, saved, output_dir)
+    copies = _copy(saved, output_dir)
 
     assert copies.markdown is not None
     assert copies.json is not None

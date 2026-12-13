@@ -13,8 +13,10 @@ from conftest import CommandName, FakeSdkError, Harness, make_audio, make_pdf, p
 from moxtral.config import ConfigStore
 from moxtral.console import ConsoleBundle
 from moxtral.dedupe import DedupeIndex, DedupeMatch
-from moxtral.models import JSONValue
+from moxtral.errors import PersistenceError
+from moxtral.models import JSONValue, SavedResult
 from moxtral.schema import record_schema
+from moxtral.storage import ResultStore
 
 SourceFactory = Callable[[str], Path]
 
@@ -529,18 +531,20 @@ def test_copy_with_other_content_at_the_name_uses_the_next_suffix_for_the_pair(
     assert not (output_dir / json_name).exists()
 
 
-@pytest.mark.skipif(os.name != "posix", reason="POSIX file modes")
 def test_failed_copy_fails_its_source_without_an_api_call_and_later_sources_go_on(
-    harness: Harness, make_source: SourceFactory, saved_dir: Path, tmp_path: Path
+    harness: Harness,
+    make_source: SourceFactory,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    if os.geteuid() == 0:
-        pytest.skip("root can read an unreadable file")
     duplicate, later = make_source("duplicate"), make_source("later")
     harness.invoke(str(duplicate))
-    (markdown,) = saved_dir.glob("*.md")
-    markdown.chmod(0)
     output_dir = tmp_path / "custom-output"
 
+    def fail_copy(*arguments: object) -> SavedResult:
+        raise PersistenceError("Could not copy result: disk full.")
+
+    monkeypatch.setattr(ResultStore, "copy", fail_copy)
     result = harness.invoke(str(duplicate), str(later), "--output-dir", str(output_dir), "--json")
 
     assert result.exit_code == 1
@@ -1002,3 +1006,112 @@ def test_interrupt_redacts_a_known_key_in_a_not_processed_source(
     assert parse_ndjson(result.stdout)[1]["source"] == (
         "https://example.test/file.bin?token=[REDACTED]"
     )
+
+
+def _replace_with_directory(path: Path) -> None:
+    """Make a saved file unreadable on every platform while it still exists."""
+    path.unlink()
+    path.mkdir()
+
+
+@pytest.mark.parametrize("flags", [(), ("--dry-run",)], ids=["run", "dry-run"])
+def test_unreadable_newest_file_falls_back_to_an_older_result_for_output_dir(
+    harness: Harness,
+    make_source: SourceFactory,
+    saved_dir: Path,
+    tmp_path: Path,
+    flags: tuple[str, ...],
+) -> None:
+    source = make_source("sample")
+    harness.invoke(str(source))
+    (older,) = saved_dir.glob("*.md")
+    harness.invoke(str(source), "--force")
+    (newest,) = set(saved_dir.glob("*.md")) - {older}
+    _replace_with_directory(newest)
+    output_dir = tmp_path / "custom-output"
+
+    result = harness.invoke(str(source), "--output-dir", str(output_dir), "--json", *flags)
+
+    assert result.exit_code == 0, result.stderr
+    assert len(harness.gateway.requests) == 2
+    records = parse_ndjson(result.stdout)
+    _assert_records_match_schema(records)
+    assert records[-1] == _summary(skipped=1)
+    found = cast("dict[str, JSONValue]", records[0]["duplicate" if flags else "existing"])
+    assert found["markdown"] == str(older.resolve())
+    if not flags:
+        (copy,) = output_dir.glob("*.md")
+        assert copy.read_bytes() == older.read_bytes()
+
+
+@pytest.mark.parametrize("flags", [(), ("--dry-run",)], ids=["run", "dry-run"])
+def test_output_dir_without_a_readable_result_processes_the_source(
+    harness: Harness,
+    make_source: SourceFactory,
+    saved_dir: Path,
+    tmp_path: Path,
+    flags: tuple[str, ...],
+) -> None:
+    source = make_source("sample")
+    harness.invoke(str(source))
+    (saved,) = saved_dir.glob("*.md")
+    _replace_with_directory(saved)
+    output_dir = tmp_path / "custom-output"
+
+    result = harness.invoke(str(source), "--output-dir", str(output_dir), "--json", *flags)
+
+    assert result.exit_code == 0, result.stderr
+    records = parse_ndjson(result.stdout)
+    assert [record["status"] for record in records] == [
+        "dry_run" if flags else "ok",
+        "summary",
+    ]
+    assert "duplicate" not in records[0]
+    assert len(harness.gateway.requests) == (1 if flags else 2)
+
+
+def _file_instead_of_folder(path: Path) -> None:
+    path.write_text("not a folder", encoding="utf-8")
+
+
+def _dangling_folder_link(path: Path) -> None:
+    path.symlink_to(path.parent / "missing-target")
+
+
+@pytest.mark.parametrize(
+    "make_data_dir",
+    [
+        _file_instead_of_folder,
+        pytest.param(
+            _dangling_folder_link,
+            marks=pytest.mark.skipif(os.name != "posix", reason="POSIX symlinks"),
+        ),
+    ],
+)
+def test_unusable_data_folder_is_a_setup_error_before_the_paid_request(
+    harness: Harness,
+    make_source: SourceFactory,
+    tmp_path: Path,
+    make_data_dir: Callable[[Path], None],
+) -> None:
+    make_data_dir(harness.output_root)
+    source = make_source("sample")
+
+    result = harness.invoke(str(source), "--output-dir", str(tmp_path / "out"), "--json")
+
+    assert result.exit_code == 3, result.stderr
+    assert harness.gateway.requests == []
+    records = parse_ndjson(result.stdout)
+    error = cast("dict[str, JSONValue]", records[0]["error"])
+    assert error["code"] == "config_error"
+    assert str(harness.output_root) in cast(str, error["message"])
+    assert records[1:] == [_not_processed(source, "setup_error"), _summary(not_processed=1)]
+
+
+def test_missing_data_folder_is_created(
+    harness: Harness, make_source: SourceFactory, tmp_path: Path
+) -> None:
+    result = harness.invoke(str(make_source("sample")), "--output-dir", str(tmp_path / "out"))
+
+    assert result.exit_code == 0, result.stderr
+    assert (harness.output_root / "index.ndjson").is_file()

@@ -17,7 +17,7 @@ from moxtral.cli.common import (
     report_error,
     safe_terminal_text,
 )
-from moxtral.config import ConfigStore
+from moxtral.config import ConfigStore, check_data_directory
 from moxtral.console import OutputWriteError
 from moxtral.dedupe import (
     DEDUPE_INDEX_FILENAME,
@@ -32,6 +32,7 @@ from moxtral.errors import (
     ApiError,
     ConfigError,
     InputError,
+    PersistenceError,
     error_code,
     redact,
     translate_exception,
@@ -57,7 +58,7 @@ from moxtral.models import (
     OutputFormat,
     SavedResult,
 )
-from moxtral.storage import ResultStore, get_cli_version
+from moxtral.storage import ResultStore, get_cli_version, read_saved
 
 if TYPE_CHECKING:
     from moxtral.cli.main import AppContext
@@ -253,6 +254,8 @@ class _Duplicate:
     match: DedupeMatch
     markdown: str | None
     """The saved Markdown, read only when --stdout has to repeat it."""
+    contents: dict[str, bytes] | None
+    """The saved files that --format selects, read only when --output-dir needs copies."""
 
 
 def _redact_optional(value: object | None, secrets: tuple[str, ...]) -> str | None:
@@ -370,6 +373,9 @@ class _BatchRun(Generic[RequestT]):
 
     def _create_runtime(self) -> _Runtime[RequestT]:
         try:
+            if not self._options.no_save:
+                # Without the index, every rerun would pay for the same result again.
+                check_data_directory(self._store().base_dir)
             api_key = ConfigStore(self._context.config_path).resolve_api_key()
         except ConfigError as error:
             self._report_failure(error, None)
@@ -400,16 +406,24 @@ class _BatchRun(Generic[RequestT]):
         """Return the saved result that lets this run skip the source, if there is one."""
         require_markdown, require_json = self._required_formats()
         markdown: str | None = None
+        contents: dict[str, bytes] | None = None
 
         def can_replace_request(match: DedupeMatch) -> bool:
-            nonlocal markdown
-            if not self._options.write_markdown_stdout:
-                return True
-            # Without readable Markdown there is nothing to write to stdout.
-            text = None if match.markdown is None else self._read_existing_markdown(match.markdown)
-            if text is None:
-                return False
-            markdown = text
+            nonlocal markdown, contents
+            read: dict[str, bytes] | None = None
+            if self._options.output_dir is not None:
+                try:
+                    read = read_saved(self._selected_files(match))
+                except PersistenceError:
+                    return False
+            text: str | None = None
+            if self._options.write_markdown_stdout:
+                # Without readable Markdown there is nothing to write to stdout.
+                if match.markdown is not None:
+                    text = self._read_existing_markdown(match.markdown)
+                if text is None:
+                    return False
+            markdown, contents = text, read
             return True
 
         try:
@@ -431,7 +445,7 @@ class _BatchRun(Generic[RequestT]):
                     )
                 )
             return None
-        return None if match is None else _Duplicate(match, markdown)
+        return None if match is None else _Duplicate(match, markdown, contents)
 
     def _read_existing_markdown(self, path: Path) -> str | None:
         try:
@@ -439,17 +453,21 @@ class _BatchRun(Generic[RequestT]):
         except (OSError, UnicodeError):
             return None
 
-    def _copy_duplicate(self, match: DedupeMatch) -> SavedResult:
-        """Copy the saved files that --format selects into --output-dir, if it is given."""
-        output_dir = self._options.output_dir
-        if output_dir is None:
-            return SavedResult()
+    def _selected_files(self, match: DedupeMatch) -> SavedResult:
+        """Return the saved files of `match` that --format selects."""
         output_format = self._options.output_format
-        selected = SavedResult(
+        return SavedResult(
             markdown=None if output_format is OutputFormat.JSON else match.markdown,
             json=None if output_format is OutputFormat.MD else match.json,
         )
-        return self._store().copy(self._plan.operation, selected, output_dir)
+
+    def _copy_duplicate(self, duplicate: _Duplicate) -> SavedResult:
+        """Copy the saved files that --format selects into --output-dir, if it is given."""
+        output_dir = self._options.output_dir
+        if output_dir is None or duplicate.contents is None:
+            return SavedResult()
+        selected = self._selected_files(duplicate.match)
+        return self._store().copy(self._plan.operation, selected, duplicate.contents, output_dir)
 
     def _report_saved(self, saved: SavedResult, secrets: tuple[str, ...]) -> None:
         if self._options.quiet:
@@ -561,7 +579,7 @@ class _BatchRun(Generic[RequestT]):
 
         if duplicate is not None:
             try:
-                copies = self._copy_duplicate(duplicate.match)
+                copies = self._copy_duplicate(duplicate)
             except Exception as error:
                 self._report_failure(error, source_value)
                 return

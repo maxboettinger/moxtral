@@ -87,8 +87,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Redact known API keys and strip terminal controls in usage errors.
 - Redact the stored API key even when another field of the configuration file is
   invalid.
-- Use an older saved result under `--stdout` when the newest Markdown file cannot
-  be read, instead of calling the API again.
+- Use an older saved result under `--stdout` or `--output-dir` when a file of the
+  newest one cannot be read, instead of calling the API again. A dry run predicts
+  the same. Without a readable result, the source is processed.
+- Fail with exit 3 and `config_error` before the first API call when the data
+  folder (`MOXTRAL_HOME` or `~/.moxtral`) is a file or a dangling symlink. The
+  index could not record the result, so every rerun paid again.
 - Keep known API keys out of the duplicate index. A key in a source URL or
   model name is redacted, and such a URL is matched by its hash.
   A result saved to a path that contains a key is not indexed, and a warning

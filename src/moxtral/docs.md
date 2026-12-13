@@ -100,7 +100,7 @@ match) — retry count is an execution detail, not part of a request's identity.
 `index.ndjson` in the moxtral home (`~/.moxtral` by default) that the batch runner in [`cli/`](cli/docs.md) uses
 to skip duplicates and then record new results. `lookup()` takes an `accept`
 predicate: a rejected newest entry leaves the older ones in play, so an unreadable
-newest Markdown file does not hide an older result. `.record()` redacts known keys
+newest file does not hide an older result under `--stdout` or `--output-dir`. `.record()` redacts known keys
 from every descriptive field. It writes no entry, and raises `OSError`, when an
 artifact path contains a known key.
 

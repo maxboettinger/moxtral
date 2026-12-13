@@ -17,7 +17,9 @@ and `transcribe` (audio -> text). Both commands share one output and error model
    format. Parse stdout only. `--quiet` hides non-error lines on stderr.
 3. Identical, recent sources are skipped for free before any API call: same
    operation, content, and request options within `--dedupe-window` days
-   (default `30`), with existing files still covering this run's needs.
+   (default `30`), with existing files still covering this run's needs. With
+   `--stdout` or `--output-dir`, those files must be readable, else an older
+   match is used or the source is processed.
    Skips need no API key; a run where every source is a duplicate exits `0`
    with no network calls. With `--output-dir`, a skip copies the saved files
    into that directory. `--force` bypasses (and still records the new
@@ -134,7 +136,8 @@ Error codes: `input_error`, `config_error`, `api_error`, `persistence_error`,
     1    at least one source failed (a bad source, an API error, a failed save)
     2    usage error: bad flag, bad choice, disallowed flag combination, or a bad option
          value such as --pages; no NDJSON on stdout
-    3    setup failure: missing API key or unreadable config, in ocr, transcribe,
+    3    setup failure: missing API key, unreadable config, or a data folder that is
+         a file or a dangling symlink, in ocr, transcribe,
          and the config subcommands
     130  Ctrl-C, in every command
 
