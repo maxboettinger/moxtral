@@ -13,6 +13,7 @@ with `uv`. Entry point: `moxtral.cli.main:cli`.
 ```console
 uv sync                              # install locked runtime + dev deps
 uv run moxtral --help                # run the CLI in-tree
+MOXTRAL_HOME=$(mktemp -d) uv run moxtral config path   # keep a manual run out of the real ~/.moxtral
 uv run --locked python scripts/check.py  # run all lint, format, type, test, lock, and build gates
 
 uv run ruff check .                  # lint
@@ -39,18 +40,19 @@ Strict layering, dependencies point inward. The request flow:
 
 | Module | Role |
 | --- | --- |
-| `cli/main.py` | Root `click.group`; builds `AppContext` (config path, debug, consoles). |
+| `cli/main.py` | Root `click.group` (`_RootGroup` redacts usage errors, maps Ctrl-C to exit 130). |
+| `cli/options.py` | `AppContext` (config path, debug, consoles) and `global_options`, the `--config`/`--debug` pair every command repeats, so both work before or after the subcommand. |
 | `cli/ocr.py`, `cli/transcribe.py`, `cli/config.py`, `cli/agent.py` | Click commands (`agent` prints the packaged guide/schema). |
-| `cli/runner.py` | Shared options (`batch_options`) and batch loop: per-source errors, lazy runtime, save, index before stdout, Markdown/NDJSON stdout, `--quiet`/`--no-save`/`--dry-run`, exit codes. |
+| `cli/runner.py` | Shared options (`batch_options`), `validate_options`, and batch loop: per-source errors, lazy runtime, save, index before stdout, Markdown/NDJSON stdout, `--quiet`/`--no-save`/`--dry-run`, `not_processed` records after an abort, exit codes. |
 | `cli/common.py` | Shared secret handling, error reporting, redaction. |
 | `schema.py` | JSON Schema for the `--json` NDJSON records (`moxtral agent --schema`). |
-| `models.py` | SDK-independent request/result types + `build_*_request` validation. |
+| `models.py` | SDK-independent request/result types + `*_request_factory` validation. |
 | `services/` | `OcrService` / `TranscriptionService` behind `*Gateway` protocols. |
 | `mistral_client.py` | `MistralGateway`: the only place that touches `mistralai`, imported lazily inside `create_gateway` so non-API commands skip the SDK import cost. |
-| `config.py` | `ConfigStore`: typed TOML, atomic writes, shared `create_private_directories` (`0700` on `~/.moxtral` from first write, `0600` files). |
+| `config.py` | `ConfigStore`: typed TOML, atomic writes, shared `create_private_directories` (`0700` on the moxtral home from first write, `0600` files). `MOXTRAL_HOME`, if set and not blank, replaces `~/.moxtral` for config, results, and index; `--config` overrides the config path alone. |
 | `sources.py` | Resolves a source string to a local-file or URL `InputSource` (rejects empty local files). |
 | `formatters.py` | Result to Markdown, JSON envelopes, and `--json` NDJSON records. |
-| `storage.py` | `ResultStore`: collision-safe atomic saves to `~/.moxtral/{ocr,transcriptions}/` (private `0700` dirs, `0600` files). |
+| `storage.py` | `ResultStore`: collision-safe atomic saves to `~/.moxtral/{ocr,transcriptions}/` (private `0700` dirs, `0600` files); `prepare` checks the directory before a paid call, `copy` puts a skipped duplicate's files into `--output-dir`. |
 | `dedupe.py` | `DedupeIndex`: content-addressed duplicate detection; NDJSON index under `~/.moxtral`. |
 | `errors.py`, `console.py` | Translate, redact, and safely present failures. |
 
@@ -74,7 +76,8 @@ error output is always redacted even on early failures. The CLI **never** accept
 an API key as an argument (prompt, `--stdin`, or `MISTRAL_API_KEY` only).
 `translate_exception()` maps external/SDK errors to safe `MoxtralError`
 messages so untrusted exception text never leaks; raw detail appears only under
-`--debug`, still redacted.
+`--debug`, still redacted. `_RootGroup` (cli/main.py) applies the same
+redaction to every Click usage error, because Click quotes rejected values.
 
 **2. stdout vs stderr discipline.** stdout carries *only* pipe-friendly results
 (rendered Markdown with `--stdout`, or NDJSON records with `--json`, which are
@@ -83,32 +86,46 @@ summary go to stderr (`--quiet` suppresses the non-error lines). Batch commands,
 and `config` write their results through `ConsoleBundle`
 (`write_stdout`/`write_stderr`), which sanitizes on the way out. NDJSON is serialized with
 `ensure_ascii=True` (`serialize_ndjson`), so sanitization is a no-op on it and
-control-character injection is impossible.
+control-character injection is impossible. If Ctrl-C hits while a record is
+written to stdout, `_BatchRun` stops writing records, because a further record
+after a cut-off line would not parse.
 
 **Stable machine contract.** The NDJSON record shapes (record builders in
 `formatters.py` + `schema.py`), the error codes (`errors.error_code`), and the
-exit codes (`errors.EXIT_FAILURE`/`EXIT_USAGE`/`EXIT_SETUP` = 1/2/3, 0 =
-success) are a public contract documented by `moxtral agent`; breaking changes
-require bumping the record `schema_version`. Keep `src/moxtral/data/agent_guide.md`
+exit codes (`errors.EXIT_FAILURE`/`EXIT_USAGE`/`EXIT_SETUP`/`EXIT_INTERRUPTED`
+= 1/2/3/130, 0 = success) are a public contract documented by `moxtral agent`; breaking changes
+require bumping the record `schema_version` (`formatters.RECORD_SCHEMA_VERSION`,
+now 2; the saved envelope and the index entries keep their own 1). Keep `src/moxtral/data/agent_guide.md`
 in sync when the CLI surface changes.
 
 ## Command conventions
 
+Every command carries `@global_options` (`cli/options.py`), so `--config` and
+`--debug` work before or after the subcommand. A new command adds the decorator.
+
 The command modules share batch options via `batch_options` (`cli/runner.py`),
 normalize options (`--table-format inline` and `--confidence none` become
-`None`), and delegate the loop to `run_batch()`. `run_batch()` owns per-source
-`try/except` (a per-source failure never stops later sources, including option
-validation errors from `build_*_request`), a duplicate check (`dedupe.DedupeIndex`)
+`None`), validate the request options once through `validate_options()`, and
+delegate the loop to `run_batch()`. `validate_options()` runs the
+`*_request_factory` validator before any source; a bad value raises a usage
+error (exit 2, no NDJSON). The factory returns a builder that adds each source.
+`run_batch()` owns per-source `try/except` (a per-source failure, such as a bad
+source, never stops later sources), a duplicate check (`dedupe.DedupeIndex`)
 that runs before API-key and runtime setup so an all-duplicate batch needs no
-key, lazy API-key and runtime setup for the rest, dry-run short-circuiting
-(which allows `--no-save` and counts would-be duplicates under `succeeded`),
-recording the dedupe index before stdout emission, and the exit-code decision
-(`SystemExit(EXIT_FAILURE)` on any source failure, `SystemExit(EXIT_SETUP)` on
-setup failure with no summary record; skips count toward neither; `config`
-subcommands exit 1 on a broken config). New request options are added to the
-`build_*_request` validators in `models.py` and echoed into
-`*_request_metadata()` so they land in the saved JSON envelope, the NDJSON
-records, and `--dry-run` output.
+key, a copy of the saved files into `--output-dir` on a duplicate skip
+(`ResultStore.copy`), lazy API-key and runtime setup for the rest,
+`ResultStore.prepare` once before the first paid call (not with `--no-save`),
+dry-run short-circuiting (which allows `--no-save` and counts would-be duplicates
+under `skipped`), recording the dedupe index before stdout emission, and the exit-code decision
+(`SystemExit(EXIT_FAILURE)` on any source failure; `SystemExit(EXIT_SETUP)` on
+setup failure; Ctrl-C exits `EXIT_INTERRUPTED`; skips count toward neither
+successes nor failures; `config` subcommands exit 3 on a broken config). After a
+setup failure or Ctrl-C, `_finish()` writes one `not_processed` record per
+source without an outcome, then the summary, so the summary exists after an
+abort. It is missing only after a closed pipe, a failed write, or a cut-off
+stdout write. New request options are added to the `*_request_factory`
+validators in `models.py` and echoed into `*_request_metadata()` so they land in
+the saved JSON envelope, the NDJSON records, and `--dry-run` output.
 
 ## Notes
 

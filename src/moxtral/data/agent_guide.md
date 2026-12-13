@@ -7,6 +7,8 @@ and `transcribe` (audio -> text). Both commands share one output and error model
 
 1. Results are saved to disk by default (`.md` and `.json` under
    `~/.moxtral/ocr/` or `~/.moxtral/transcriptions/`, or `--output-dir`).
+   `MOXTRAL_HOME`, if set and not blank, replaces `~/.moxtral` for config,
+   results, and the index.
    Use `--no-save` with `--json`, `--stdout`, or `--dry-run` to skip saving
    files.
 2. stdout carries only results: rendered Markdown with `--stdout`, or NDJSON
@@ -17,19 +19,22 @@ and `transcribe` (audio -> text). Both commands share one output and error model
    operation, content, and request options within `--dedupe-window` days
    (default `30`), with existing files still covering this run's needs.
    Skips need no API key; a run where every source is a duplicate exits `0`
-   with no network calls. `--force` bypasses (and still records the new
+   with no network calls. With `--output-dir`, a skip copies the saved files
+   into that directory. `--force` bypasses (and still records the new
    result).
 
 ## Setup
 
 API key resolution: `MISTRAL_API_KEY` environment variable, else
-`~/.moxtral/config.toml` (override with root `--config PATH`).
+`~/.moxtral/config.toml` (override with `--config PATH`; it changes the
+config path alone, not `MOXTRAL_HOME`).
 
     printf '%s\n' "$KEY" | moxtral config set api-key --stdin
 
-Never pass the key as a CLI argument; the CLI refuses it. All output, including
-`--debug` tracebacks, is redacted. `--dry-run` needs no API key and ignores
-config errors.
+Never pass the key as a CLI argument; the CLI refuses it. Without `--stdin`,
+`config set api-key` fails with exit 2 when stdin is not a terminal. All output,
+including `--debug` tracebacks, is redacted. `--dry-run` needs no API key and
+ignores config errors.
 
 ## Commands
 
@@ -38,15 +43,16 @@ config errors.
 
 `SOURCE...` mixes local paths and HTTP(S) URLs. Empty local files fail before
 upload. Per-source failures do not stop later sources, but a setup failure
-aborts the batch with exit 3.
+aborts the batch with exit 3. A bad option value is a usage error: it fails once
+before any source, with exit 2 and no NDJSON.
 
 Recommended agent invocation:
 
     moxtral ocr --json --quiet doc.pdf
     moxtral transcribe --json --quiet --diarize call.mp3
 
-Root options (place before the subcommand): `--config PATH`, `--debug`,
-`--version`.
+Root options: `--config PATH` and `--debug` work before or after the
+subcommand (given twice, the later `--config` wins). `--version` goes before it.
 
 `ocr` options: `--pages 0,2-4` (zero-based), `--table-format inline|markdown|html`,
 `--include-images`, `--image-limit N` and `--image-min-size N` (require
@@ -65,44 +71,58 @@ Shared options: `--json`, `--stdout`, `--quiet`, `--no-save`, `--dry-run`,
 `--output-dir DIR`, `--format md|json|both` (saved files), `--timeout SECONDS`,
 `--retries N` (default 3; 0 disables), `--force`, `--dedupe-window DAYS`.
 
-## --json NDJSON contract (stable, schema_version 1)
+## --json NDJSON contract (stable, schema_version 2)
 
 One JSON object per line on stdout, streamed per source, ASCII-encoded.
-Exit 2 writes no NDJSON to stdout. Get the full JSON Schema with
-`moxtral agent --schema`.
+Exit 2 writes no NDJSON to stdout. Every record has `schema_version` 2, except
+the saved `envelope`, which keeps `schema_version` 1. Get the full JSON Schema
+with `moxtral agent --schema`.
 
 Success:
 
-    {"schema_version":1,"status":"ok","source":"doc.pdf",
+    {"schema_version":2,"status":"ok","source":"doc.pdf",
      "envelope":{"schema_version":1,"created_at":"...","source":{...},
                  "request":{...},"response":{...},"cli_version":"..."},
      "saved":{"markdown":"/path.md","json":"/path.json"}}
 
 Skipped (a duplicate of an existing recent result; the source is never sent
-to the API):
+to the API). `saved` has the shape it has in an `ok` record: the copies in
+`--output-dir`, or both paths `null` without it:
 
-    {"schema_version":1,"status":"skipped","source":"a.mp3","reason":"duplicate",
+    {"schema_version":2,"status":"skipped","source":"a.mp3","reason":"duplicate",
      "existing":{"saved_at":"...Z","markdown":"/abs.md","json":"/abs.json",
-                 "model":"voxtral-mini-transcribe-3"}}
+                 "model":"voxtral-mini-transcribe-3"},
+     "saved":{"markdown":"/out/a.md","json":"/out/a.json"}}
 
 Failure (in-band; `source` is null for setup failures):
 
-    {"schema_version":1,"status":"error","source":"bad.pdf",
+    {"schema_version":2,"status":"error","source":"bad.pdf",
      "error":{"code":"api_error","message":"...","status_code":429}}
 
 Dry run (the `duplicate` object appears when the source would be skipped;
 same shape as `existing` above):
 
-    {"schema_version":1,"status":"dry_run","source":"doc.pdf","request":{...}}
-    {"schema_version":1,"status":"dry_run","source":"doc.pdf","request":{...},
+    {"schema_version":2,"status":"dry_run","source":"doc.pdf","request":{...}}
+    {"schema_version":2,"status":"dry_run","source":"doc.pdf","request":{...},
      "duplicate":{"saved_at":"...Z","markdown":"/abs.md","json":"/abs.json",
                   "model":"mistral-ocr-latest"}}
 
-Final record of a completed run (omitted after a setup failure, Ctrl-C, or a
-closed pipe; under `--dry-run`, would-be duplicates count toward `succeeded`
-instead of `skipped`):
+Not processed (a setup failure or Ctrl-C ended the run; one record per source
+without an outcome, in input order, before the summary). `reason` is
+`setup_error` or `interrupted`. A source that was running at Ctrl-C is
+`not_processed` with `interrupted` and may have been billed. A rerun skips it
+if its result was already saved:
 
-    {"schema_version":1,"status":"summary","succeeded":2,"failed":1,"skipped":0}
+    {"schema_version":2,"status":"not_processed","source":"b.pdf","reason":"interrupted"}
+
+Final record of a run, also after a setup failure or Ctrl-C. It is missing
+after a closed pipe, a failed write to stdout, or Ctrl-C during a write to
+stdout (the stream ends there, and no `not_processed` records follow). Under
+`--dry-run`, would-be duplicates count under `skipped`. `not_processed` is
+always present and is `0` for a completed run:
+
+    {"schema_version":2,"status":"summary","succeeded":2,"failed":1,"skipped":0,
+     "not_processed":0}
 
 Error codes: `input_error`, `config_error`, `api_error`, `persistence_error`,
 `unexpected_error`. The `error.status_code` field is always present and is
@@ -110,10 +130,13 @@ Error codes: `input_error`, `config_error`, `api_error`, `persistence_error`,
 
 ## Exit codes (stable)
 
-    0  every source succeeded or was skipped as a duplicate (or validated under --dry-run)
-    1  at least one source failed, including per-source option errors from request validation
-    2  Click usage error (bad flag, bad choice, or disallowed flag combination); no NDJSON on stdout
-    3  setup failure in ocr or transcribe (missing API key or unreadable config; config subcommands exit 1)
+    0    every source succeeded or was skipped as a duplicate (or validated under --dry-run)
+    1    at least one source failed (a bad source, an API error, a failed save)
+    2    usage error: bad flag, bad choice, disallowed flag combination, or a bad option
+         value such as --pages; no NDJSON on stdout
+    3    setup failure: missing API key or unreadable config, in ocr, transcribe,
+         and the config subcommands
+    130  Ctrl-C, in every command
 
 ## jq recipes
 

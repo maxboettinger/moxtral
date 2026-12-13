@@ -8,9 +8,47 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Breaking**: a bad option value, such as `--pages` or an incompatible
+  `--timestamps`, now fails once before any source with exit 2 and no NDJSON on
+  stdout. It used to fail each source with exit 1 and an `error` record. Treat
+  exit 2 as a usage error.
+- **Breaking**: every `--json` record has `schema_version` 2. The saved
+  `envelope` and the index keep 1. Accept 2 in the records, and check the
+  `envelope` against 1.
+- **Breaking**: the `summary` record has a `not_processed` count, always
+  present. A setup failure or Ctrl-C now ends with this summary, after one new
+  `not_processed` record for each source without an outcome. It used to end the
+  stream with no summary. Handle the new status, and do not read a summary as
+  proof that every source ran.
+- **Breaking**: `--dry-run` counts a would-be duplicate under `skipped`, not
+  `succeeded`.
+- **Breaking**: Ctrl-C exits 130 in every command, not 1.
+- **Breaking**: `config` subcommands exit 3, not 1, on a broken config file.
+- **Breaking**: `config set api-key` without `--stdin` fails with exit 2 when
+  stdin is not a terminal. It used to read the key from the pipe. Add `--stdin`.
 - Import the Mistral SDK only when creating a gateway, cutting CLI startup time
   and memory on commands that do not call the API.
 - Speed up duplicate-index lookups and terminal sanitization on clean text.
+
+### Added
+
+- Report each source that a setup failure or Ctrl-C left without an outcome as a
+  `not_processed` record, with reason `setup_error` or `interrupted`. A source
+  that was running at Ctrl-C may have been billed. A rerun skips it if its
+  result was already saved. If Ctrl-C hits while a record is written to stdout,
+  the stream ends there, with no further record and no summary.
+- Copy the saved files that `--format` selects into `--output-dir` when a
+  duplicate is skipped, without an API call. A file of that name with the same
+  content counts as the copy, and other content takes the next collision suffix.
+  A failed copy fails the source with `persistence_error`.
+- Add `saved` to the `skipped` record, shaped as in an `ok` record. Both paths
+  are `null` without `--output-dir`.
+- Accept `--debug` and `--config` before or after the subcommand. Given twice,
+  the later `--config` wins.
+- Add `MOXTRAL_HOME`. When set and not blank, it replaces `~/.moxtral` for the
+  config file, results, and index. `--config` still overrides the config path
+  alone. Directories that moxtral creates get mode `0700`, and an existing
+  directory keeps its permissions.
 
 ### Fixed
 
@@ -40,9 +78,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Fail empty local files before upload and print the source path once in input
   errors.
 - Allow `--dry-run` with `--no-save` without `--json` or `--stdout`.
-- Print a stderr note when a duplicate skip ignores `--output-dir`.
-- Show root `--debug` before the subcommand in error hints, point HTTP 4xx
-  errors at `--debug`, and clarify command `--help` text and examples.
+- Show `--debug` in error hints, point HTTP 4xx errors at `--debug`, and clarify
+  command `--help` text and examples.
 - Check that the result directory takes files before the API call, so a dangling
   `--output-dir` symlink or a read-only directory no longer loses a paid result.
 - Redact known API keys and strip terminal controls in usage errors.

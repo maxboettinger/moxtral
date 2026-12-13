@@ -203,7 +203,7 @@ Both commands share these output options:
 | Option | Description |
 | --- | --- |
 | `--format md\|json\|both` | Which formats to save. Default: `both`. |
-| `--output-dir DIRECTORY` | Override the default result directory. |
+| `--output-dir DIRECTORY` | Override the default result directory. A duplicate skip copies the saved files here. |
 | `--stdout` | Also write rendered Markdown to standard output. |
 | `--json` | Write NDJSON result records to standard output (one per source; mutually exclusive with `--stdout`). |
 | `--quiet` | Suppress progress and summary lines on stderr (errors still shown). |
@@ -234,8 +234,9 @@ moxtral transcribe part-1.mp3 part-2.mp3
 ```
 
 A failure for one source does not discard successful results or stop later
-sources, while a setup failure aborts the batch with exit code 3. The final
-summary reports successes, failures, and skips, and any failure produces a
+sources, while a setup failure aborts the batch with exit code 3. Ctrl-C aborts
+it with exit code 130. The final summary reports successes, failures, skips, and
+sources that were not processed after an abort, and any failure produces a
 nonzero exit status. With `--stdout` and multiple successes, Markdown documents
 are separated by a horizontal rule.
 
@@ -257,15 +258,18 @@ exists — no charge, no network call:
 
 A skip prints `Skipping duplicate: SOURCE (existing result from TIMESTAMP;
 use --force to reprocess).` plus one `Existing: PATH` line per artifact on
-stderr (and a note if `--output-dir` was passed, because the existing files stay
-at their original path), re-emits the saved Markdown under `--stdout`, and
-writes a `status: "skipped"` record under `--json`. Pass `--force` to reprocess
-regardless (this still records the new result). `--dry-run` runs the same check
-for free and reports what it *would* skip, counting would-be duplicates under
-`succeeded` in the dry-run summary. Duplicate checks need no API key, so a run
+stderr, re-emits the saved Markdown under `--stdout`, and writes a
+`status: "skipped"` record under `--json`. With `--output-dir`, the skip copies
+the saved files that `--format` selects into that directory and prints a `Saved:`
+line for each. A file of that name with the same content counts as the copy. A
+failed copy fails the source. Pass `--force` to reprocess regardless (this still
+records the new result). `--dry-run` runs the same check for free and reports
+what it *would* skip, counting would-be duplicates under `skipped` in the
+dry-run summary. Duplicate checks need no API key, so a run
 where every source is a duplicate exits `0` without ever resolving a key.
 
-The index lives at `~/.moxtral/index.ndjson` (created automatically, `0600`,
+The index lives at `~/.moxtral/index.ndjson` (`index.ndjson` in `MOXTRAL_HOME`
+if set; created automatically, `0600`,
 best-effort — a read/write problem falls back to processing normally with a
 warning) and is never written to with `--no-save`. A result saved to a path that
 contains a known API key is not indexed.
@@ -277,11 +281,17 @@ contains a known API key is not indexed.
 With `--json`, each command streams one NDJSON record per source to stdout.
 `status: "ok"` records carry the full result envelope and saved paths,
 `status: "skipped"` records report a duplicate that was skipped instead of
-billed (with the existing saved paths and timestamp), failures appear in-band
-as `status: "error"` records with stable error codes (`input_error`,
-`config_error`, `api_error`, `persistence_error`, `unexpected_error`), and a
-completed run ends with a `status: "summary"` record (omitted after a setup
-failure, Ctrl-C, or a closed pipe). Output is ASCII-encoded, so it is immune to
+billed (with the existing saved paths, the timestamp, and `saved`, the copies in
+`--output-dir`), failures appear in-band as `status: "error"` records with
+stable error codes (`input_error`, `config_error`, `api_error`,
+`persistence_error`, `unexpected_error`), and a run ends with a
+`status: "summary"` record. After a setup failure or Ctrl-C, one
+`status: "not_processed"` record per source without an outcome comes first, with
+reason `setup_error` or `interrupted`. A source that was running at Ctrl-C may
+have been billed. A rerun skips it if its result was already saved. The summary
+is missing after a closed pipe, a failed write to stdout, or Ctrl-C during a
+write to stdout. Every record has `schema_version` 2; the saved envelope keeps
+`schema_version` 1. Output is ASCII-encoded, so it is immune to
 terminal-control injection and always parses. Stderr lines are for humans and
 are not a stable format; scripts and agents should parse stdout only:
 
@@ -295,9 +305,10 @@ Exit codes are part of the stable contract:
 | Code | Meaning |
 | --- | --- |
 | `0` | Every source succeeded or was skipped as a duplicate (or validated under `--dry-run`). |
-| `1` | At least one source failed, including per-source option validation errors such as bad `--pages` or incompatible `--timestamps`. |
-| `2` | Click usage error (bad flag, bad choice, or disallowed flag combination). Writes no NDJSON to stdout. |
-| `3` | Setup failure in `ocr` or `transcribe` (missing API key or unreadable config). `config` subcommands exit `1` on a broken config. `--dry-run` needs no API key and ignores config errors. |
+| `1` | At least one source failed. |
+| `2` | Usage error: a bad flag, choice, or flag combination, or a bad option value such as `--pages` or an incompatible `--timestamps`. It fails once before any source and writes no NDJSON to stdout. |
+| `3` | Setup failure: missing API key or unreadable config, in `ocr`, `transcribe`, and the `config` subcommands. `--dry-run` needs no API key and ignores config errors. |
+| `130` | Ctrl-C, in every command. |
 
 For LLM agents and other tooling, `moxtral agent` prints a compact usage guide
 and `moxtral agent --schema` prints the JSON Schema for the NDJSON records.
@@ -318,7 +329,9 @@ Store it via a hidden, confirmed prompt:
 moxtral config set api-key
 ```
 
-For automation, pass a single line over stdin (no echo, not in the arg list):
+For automation, pass a single line over stdin (no echo, not in the arg list).
+Without `--stdin`, `config set api-key` fails with exit 2 when stdin is not a
+terminal:
 
 ```console
 read -r -s MISTRAL_KEY
@@ -348,11 +361,19 @@ repairs broader permissions on `~/.moxtral`), creates config, result, and index
 files with mode `0600`, and writes config updates atomically. The key is stored
 as **plaintext**, so protect the account and any backups that contain this file.
 
-Select a different file with the root `--config` option:
+Select a different file with the `--config` option, before or after the
+subcommand:
 
 ```console
 moxtral --config ./private-config.toml config set api-key
+moxtral config set api-key --config ./private-config.toml
 ```
+
+Set `MOXTRAL_HOME` to use another directory in place of `~/.moxtral` for the
+config file, results, and index. A blank value is ignored, and a relative value
+is taken from the current directory. `--config` still overrides the config path
+alone. Directories that moxtral creates get mode `0700`; an existing directory
+named by `MOXTRAL_HOME` keeps its permissions.
 
 ### Shell completion
 
@@ -370,11 +391,12 @@ _MOXTRAL_COMPLETE=fish_source moxtral | source     # ~/.config/fish/config.fish
 ## Errors, debugging & security
 
 Expected input, configuration, network, API, and persistence failures are
-reported concisely, without a traceback. Put the root `--debug` flag **before**
-the command to include diagnostic tracebacks:
+reported concisely, without a traceback. Add the `--debug` flag, before or after
+the command, to include diagnostic tracebacks:
 
 ```console
 moxtral --debug transcribe interview.mp3
+moxtral transcribe interview.mp3 --debug
 ```
 
 Transient failures that fail fast — HTTP 429 rate limits, 5xx server errors,
@@ -460,7 +482,7 @@ domain models, use cases, and the SDK adapter:
 
 | Module | Responsibility |
 | --- | --- |
-| `cli/` | Click commands, shared batch options and loop (`runner.py`), and sanitized console reporting. |
+| `cli/` | Click commands, root options (`options.py`), shared batch options and loop (`runner.py`), and sanitized console reporting. |
 | `models.py` | SDK-independent request and result types. |
 | `services/` | OCR and transcription use cases behind gateway protocols. |
 | `mistral_client.py` | Adapter for the official Mistral Python SDK, imported lazily inside `create_gateway` to keep non-API startup fast. |
@@ -469,7 +491,7 @@ domain models, use cases, and the SDK adapter:
 | `formatters.py` | Renders Markdown and builds JSON envelopes and `--json` NDJSON records. |
 | `schema.py` | JSON Schema for `--json` NDJSON records (`moxtral agent --schema`). |
 | `storage.py` | Persists collision-safe output atomically. |
-| `dedupe.py` | Content-addressed duplicate detection via `~/.moxtral/index.ndjson`. |
+| `dedupe.py` | Content-addressed duplicate detection via `index.ndjson` in the moxtral home. |
 | `errors.py`, `console.py` | Translate, redact, and safely present failures. |
 
 The request flow starts in **CLI** (option parsing and validation), passes

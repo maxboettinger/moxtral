@@ -30,17 +30,28 @@ request, duplicate-check, service, client, and storage flow. Batch commands,
 ### Core Implementation
 
 `main.py` defines the root `cli` group with `--version`, `--debug`, and
-`--config PATH`. It stores a frozen `AppContext` (config path, debug flag, and a
-`ConsoleBundle`) on `ctx.obj`, which every subcommand receives via
-`@click.pass_obj`.
+`--config PATH`. The group class `_RootGroup` redacts known keys and strips
+terminal controls from every Click usage error, and maps Ctrl-C to exit 130
+(`EXIT_INTERRUPTED`).
+
+`options.py` holds the frozen `AppContext` (config path, debug flag, and a
+`ConsoleBundle`) that every subcommand receives via `@click.pass_obj`, and the
+`global_options` decorator. The root group and every command, including each
+`config` subcommand and `agent`, carry `global_options`, so `--config` and
+`--debug` work before or after the subcommand. Each option replaces the object on
+the context and its parents; the later `--config` wins and `--debug` stays on.
+The default config path follows `MOXTRAL_HOME`.
 
 `ocr.py` and `transcribe.py` are near-mirrors. Each declares its
 operation-specific Click options, applies the shared `@batch_options` decorator
 from `runner.py` (which owns `--output-dir`, `--format`, `--timeout`,
 `--retries`, `--stdout`, `--json`, `--quiet`, `--no-save`, `--dry-run`,
 `--force`, and `--dedupe-window`), converts sentinel choices (OCR
-`--table-format inline` and `--confidence none` become `None`), and hands off to
-`run_batch()` in `runner.py` with a `BatchPlan` (operation, request builder,
+`--table-format inline` and `--confidence none` become `None`), validates the
+request options once with `validate_options()` (the `*_request_factory` from
+`models.py`; a bad value is a `click.UsageError`, exit 2, before any source and
+with no NDJSON), and hands off to `run_batch()` in `runner.py` with a
+`BatchPlan` (operation, request builder,
 service/store factories, markdown formatter) plus `OutputOptions` and
 `DedupeOptions` from `build_batch_options()`. The actual retry behavior against
 the API lives in [`mistral_client.py`](../mistral_client.py), not here; this
@@ -52,9 +63,10 @@ default or `schema.record_schema()` when `--schema` is passed.
 `runner.py`'s `_BatchRun` then loops over `SOURCE...` values sequentially:
 
 ```
-build_request (resolve_source + build_*_request) ─▶ [unless --force] index.lookup() — a
-   match skips the source ─▶ else lazily build _Runtime: resolve api key,
-   create service ─▶ service.run ─▶ redact_result ─▶ format_*_markdown ─▶
+build_request (resolve_source + the validated builder) ─▶ [unless --force] index.lookup() — a
+   match skips the source (copying its files to --output-dir) ─▶ else lazily build
+   _Runtime: resolve api key, create service ─▶ store.prepare (once) ─▶
+   service.run ─▶ redact_result ─▶ format_*_markdown ─▶
    store.save ─▶ index.record() ─▶ print "Saved:" paths (stderr) ─▶ stdout (--stdout or --json)
 ```
 
@@ -64,30 +76,41 @@ The result store and the duplicate index (`dedupe.DedupeIndex`, rooted at
 is resolved. Unless `--force`, a match on content hash, request fingerprint,
 recency (`--dedupe-window`), and artifact coverage skips the source: a
 `Skipping duplicate: …` stderr line, the cached Markdown re-emitted under
-`--stdout`, and a `status: "skipped"` record under `--json`. The source is never
-sent to the API. The `_Runtime` (secrets, service) is still created lazily, on
+`--stdout`, and a `status: "skipped"` record under `--json`. With `--output-dir`,
+`ResultStore.copy()` first copies the saved files that `--format` selects into
+that directory (a failed copy fails the source with `persistence_error`), and the
+record's `saved` object names the copies. The source is never sent to the API. The `_Runtime` (secrets, service) is still created lazily, on
 the first source that is neither invalid nor a duplicate, so a batch that is
 entirely duplicates or invalid never resolves a key. After `store.save()`, the
 index is recorded before writing `Saved:` lines or stdout so an early pipe close
-cannot cause repeat billing. A per-source failure (including option validation
-errors raised by `build_*_request`) is reported and counted while the loop
-continues; a setup failure aborts the batch with `SystemExit(EXIT_SETUP)` (3)
-and no summary. A final `Summary: N succeeded, M failed, K skipped.` prints to
-stderr (with a matching `status: "summary"` record under `--json`), and any
-source failure raises `SystemExit(EXIT_FAILURE)` (1); skips count toward neither
-successes nor failures. `--dry-run` allows `--no-save` without an output stream,
-runs the same free duplicate check, prints `Would skip (duplicate): …`, and
-counts would-be duplicates under `succeeded` in the dry-run summary.
+cannot cause repeat billing. A per-source failure (such as a bad source) is
+reported and counted while the loop continues. A setup failure raises the
+internal `_SetupFailedError`; Ctrl-C raises `KeyboardInterrupt`. Both stop the
+loop, and `_finish()` then writes one `status: "not_processed"` record per source
+without an outcome (reason `setup_error` or `interrupted`) and the summary.
+`_BatchRun` counts outcomes in `_settle()`; the sources after the first
+`_settled` ones are the unfinished ones. The batch exits with
+`SystemExit(EXIT_SETUP)` (3) after a setup failure, and Ctrl-C ends in exit 130.
+If Ctrl-C hits during a write to stdout (`_stdout_cut`), `_finish()` writes no
+further record. A final `Summary: N succeeded, M failed, K skipped.` prints to
+stderr, plus `, J not processed` after an abort (with a matching
+`status: "summary"` record, whose `not_processed` field is always present, under
+`--json`), and any source failure raises `SystemExit(EXIT_FAILURE)` (1); skips
+count toward neither successes nor failures. `--dry-run` allows `--no-save`
+without an output stream, runs the same free duplicate check, prints
+`Would skip (duplicate): …`, and counts would-be duplicates under `skipped` in
+the dry-run summary.
 
 `config.py` defines the `config` group (`set`, `show`, `unset`, `path`).
 `config set api-key` reads the secret only from a hidden confirmed prompt or
-`--stdin`, never from an argument; `allow_extra_args`/`ignore_unknown_options`
+`--stdin`, never from an argument. Without `--stdin` it fails with a usage error
+(exit 2) when stdin is not a terminal; `allow_extra_args`/`ignore_unknown_options`
 plus an explicit `context.args` check reject positional values on both `set` and
 `unset`, and `_SettingName` rejects unknown names without echoing the value.
-Broken config files fail with `click.ClickException` (exit 1).
+Broken config files fail with `_ConfigSetupError` (exit 3, `EXIT_SETUP`).
 
 `common.py` holds the shared helpers all commands funnel through:
-`candidate_secrets` (gathers env and configured keys to redact),
+`candidate_secrets` (gathers env and configured keys to redact, from a config path),
 `extend_secrets`, `redact_result` (recursively scrubs an `ApiResult`),
 `report_error` (translates via [`errors.py`](../errors.py) and writes safe
 output), and `safe_terminal_text` (strips control sequences and redacts). API
@@ -103,12 +126,13 @@ Secret redaction is a strict invariant enforced here, not in the services. The
 echoed, so the persisted Markdown/JSON and the terminal both receive
 already-scrubbed content; `safe_terminal_text` is applied again on every stderr/
 stdout write as a second layer that also strips terminal control sequences.
-`candidate_secrets` deliberately loads the configured key with `environ={}` and
-swallows `ConfigError` so that a malformed config file cannot mask the real input
-error the user is trying to diagnose. Progress, saved paths, summaries, and all
+`candidate_secrets` reads the stored key through `ConfigStore.stored_api_key()`,
+which returns the key even when another field of the file is invalid and `None`
+when the file cannot be read, so that a malformed config file cannot mask the real
+input error the user is trying to diagnose. Progress, saved paths, summaries, and all
 errors go to stderr; for batch commands, only `--stdout` Markdown (with multiple
 documents separated by a `\n\n---\n\n` rule) or `--json` NDJSON records go to
-stdout. The root `--debug` flag causes `report_error` to emit a redacted
+stdout. The `--debug` flag, before or after the subcommand, causes `report_error` to emit a redacted
 traceback via [`errors.format_debug_exception`](../errors.py).
 
 Duplicate skips are a third outcome, not a success or a failure: they need no
