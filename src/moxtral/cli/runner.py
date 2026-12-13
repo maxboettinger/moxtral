@@ -150,7 +150,10 @@ def batch_options(stdout_help: str) -> Callable[[CommandT], CommandT]:
         click.option(
             "--no-save",
             is_flag=True,
-            help="Do not save result files (requires --json or --stdout).",
+            help=(
+                "Do not save result files. This option requires --json or --stdout, "
+                "except with --dry-run."
+            ),
         ),
         click.option(
             "--dry-run",
