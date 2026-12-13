@@ -24,6 +24,7 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Escape DEL and C1 control characters in saved JSON files.
 - Stop echoing unknown setting names in `config set` and `config unset`, and
   reject extra arguments on `config unset`.
+- Keep unknown subcommands and extra arguments out of configuration errors.
 - Print a stderr hint when `config set api-key --stdin` reads from a terminal.
 - Fail empty local files before upload and print the source path once in input
   errors.

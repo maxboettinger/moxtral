@@ -354,3 +354,32 @@ def test_config_unset_rejects_extra_secret_without_echoing(tmp_path: Path, secre
     assert secret not in result.stdout
     assert secret not in result.stderr
     assert not path.exists()
+
+
+@pytest.mark.parametrize("secret", ["sk-mistyped-key", "--sk-mistyped-key"])
+def test_config_unknown_subcommand_does_not_echo_input(tmp_path: Path, secret: str) -> None:
+    result = CliRunner().invoke(cli, ["--config", str(tmp_path / "config.toml"), "config", secret])
+
+    assert result.exit_code == 2
+    assert secret not in result.output
+    assert "path, set, show, unset" in result.stderr
+
+
+@pytest.mark.parametrize("command", ["show", "path"])
+@pytest.mark.parametrize("secret", ["sk-extra-key", "--sk-extra-key"])
+def test_config_read_commands_do_not_echo_extra_input(
+    tmp_path: Path, command: str, secret: str
+) -> None:
+    result = CliRunner().invoke(
+        cli, ["--config", str(tmp_path / "config.toml"), "config", command, secret]
+    )
+
+    assert result.exit_code == 2
+    assert secret not in result.output
+
+
+def test_root_still_reports_unknown_commands() -> None:
+    result = CliRunner().invoke(cli, ["confgi"])
+
+    assert result.exit_code == 2
+    assert "No such command 'confgi'" in result.stderr

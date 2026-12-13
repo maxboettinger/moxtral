@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, NoReturn, cast
 
 import click
 import tomli_w
+from click.exceptions import NoSuchCommand
 
 from moxtral.cli.common import (
     candidate_secrets,
@@ -19,7 +20,35 @@ if TYPE_CHECKING:
     from moxtral.cli.main import AppContext
 
 
-@click.group(short_help="Manage CLI configuration.")
+class _ConfigGroup(click.Group):
+    def _usage_error(self, ctx: click.Context) -> click.UsageError:
+        commands = ", ".join(self.list_commands(ctx))
+        return click.UsageError(f"Expected a config subcommand: {commands}.", ctx)
+
+    def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
+        try:
+            return super().parse_args(ctx, args)
+        except click.NoSuchOption:
+            raise self._usage_error(ctx) from None
+
+    def resolve_command(
+        self, ctx: click.Context, args: list[str]
+    ) -> tuple[str | None, click.Command | None, list[str]]:
+        try:
+            return super().resolve_command(ctx, args)
+        except NoSuchCommand:
+            raise self._usage_error(ctx) from None
+
+
+class _ConfigReadCommand(click.Command):
+    def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
+        try:
+            return super().parse_args(ctx, args)
+        except click.UsageError:
+            raise click.UsageError("This command takes no arguments or options.", ctx) from None
+
+
+@click.group(cls=_ConfigGroup, short_help="Manage CLI configuration.")
 def config() -> None:
     """Manage CLI configuration."""
 
@@ -121,7 +150,7 @@ def set_value(context: click.Context, name: str, read_stdin: bool) -> None:
     click.echo("Configuration updated.")
 
 
-@config.command("show")
+@config.command("show", cls=_ConfigReadCommand)
 @click.pass_obj
 def show(context: AppContext) -> None:
     """Show configuration with secrets redacted."""
@@ -167,7 +196,7 @@ def unset(context: click.Context, name: str) -> None:
         click.echo(f"{name} already absent.")
 
 
-@config.command("path")
+@config.command("path", cls=_ConfigReadCommand)
 @click.pass_obj
 def show_path(context: AppContext) -> None:
     """Print the effective configuration path."""
