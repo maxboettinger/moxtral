@@ -17,8 +17,8 @@ from moxtral.models import (
     Operation,
     SavedResult,
     SourceKind,
+    utc_now,
 )
-from moxtral.storage import utc_now
 
 DEDUPE_INDEX_FILENAME = "index.ndjson"
 

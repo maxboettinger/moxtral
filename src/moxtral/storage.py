@@ -10,14 +10,10 @@ from pathlib import Path
 from moxtral import __version__
 from moxtral.errors import PersistenceError
 from moxtral.formatters import build_envelope, serialize_json
-from moxtral.models import ApiResult, Operation, OutputFormat, SavedResult
+from moxtral.models import ApiResult, Operation, OutputFormat, SavedResult, utc_now
 
 _FALLBACK_NAME_MAX = 255
 _MAX_PRESERVED_EXTENSION_BYTES = 16
-
-
-def utc_now() -> datetime:
-    return datetime.now(UTC)
 
 
 def get_cli_version() -> str:
