@@ -7,13 +7,14 @@ from typing import TypeVar
 
 import click
 
+from moxtral.config import data_dir
 from moxtral.console import ConsoleBundle, create_console_bundle
 
 _Command = TypeVar("_Command", bound=Callable[..., object])
 
 
 def default_config_path() -> Path:
-    return Path("~/.moxtral/config.toml").expanduser()
+    return data_dir() / "config.toml"
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,7 +45,10 @@ def global_options(command: _Command) -> _Command:
         callback=_apply_option,
         expose_value=False,
         show_default="~/.moxtral/config.toml",
-        help="Path to the configuration file.",
+        help=(
+            "Path to the configuration file. MOXTRAL_HOME, if set, replaces ~/.moxtral in the "
+            "default."
+        ),
     )(command)
     return click.option(
         "--debug",

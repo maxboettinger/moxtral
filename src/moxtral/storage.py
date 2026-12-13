@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from moxtral import __version__
-from moxtral.config import create_private_directories
+from moxtral.config import create_private_directories, data_dir
 from moxtral.errors import PersistenceError
 from moxtral.formatters import build_envelope, serialize_json
 from moxtral.models import ApiResult, Operation, OutputFormat, SavedResult, utc_now
@@ -180,7 +180,7 @@ class ResultStore:
         clock: Callable[[], datetime] = utc_now,
         version: Callable[[], str] = get_cli_version,
     ) -> None:
-        self._base_dir = Path("~/.moxtral").expanduser() if base_dir is None else base_dir
+        self._base_dir = data_dir() if base_dir is None else base_dir
         self._clock = clock
         self._version = version
 
@@ -197,9 +197,9 @@ class ResultStore:
                 create_private_directories(directory)
             else:
                 if os.name == "posix":
-                    default_base = Path("~/.moxtral").expanduser()
-                    if _is_within(directory, default_base):
-                        create_private_directories(default_base)
+                    base = data_dir()
+                    if _is_within(directory, base):
+                        create_private_directories(base)
                 directory.mkdir(parents=True, exist_ok=True)
         except OSError as error:
             raise PersistenceError(

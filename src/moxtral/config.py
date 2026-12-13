@@ -23,14 +23,21 @@ def _set_posix_mode(path: Path, mode: int) -> None:
         path.chmod(mode)
 
 
+def data_dir() -> Path:
+    """Return the data folder: `$MOXTRAL_HOME` if set and not blank, else `~/.moxtral`."""
+    home = os.environ.get("MOXTRAL_HOME", "")
+    return Path(home).expanduser() if home.strip() else Path("~/.moxtral").expanduser()
+
+
 def create_private_directories(path: Path, *, require_private: bool = False) -> None:
     """Create missing directories privately and repair only the default data directory.
 
+    A folder named by MOXTRAL_HOME is never repaired, because the user may share it.
     A failed chmod is ignored unless `require_private` is set, which makes it an OSError
     for a newly created directory.
     """
-    if os.name == "posix":
-        base = Path("~/.moxtral").expanduser()
+    if os.name == "posix" and not os.environ.get("MOXTRAL_HOME", "").strip():
+        base = data_dir()
         if path == base or path.parent == base:
             # A failed repair must not prevent saving an already paid result.
             with suppress(OSError):

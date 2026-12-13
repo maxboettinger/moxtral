@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from moxtral.config import AppConfig, ConfigStore
+from moxtral.config import AppConfig, ConfigStore, data_dir
 from moxtral.errors import ConfigError
 
 
@@ -263,3 +263,37 @@ def test_redacted_never_returns_configured_secret(tmp_path: Path) -> None:
 
 def test_redacted_omits_unconfigured_api_key(tmp_path: Path) -> None:
     assert ConfigStore(tmp_path / "config.toml").redacted() == {"config_version": 1}
+
+
+@pytest.mark.parametrize("value", [None, "", "  "], ids=["unset", "empty", "blank"])
+def test_data_dir_defaults_to_home_moxtral(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str | None
+) -> None:
+    if value is not None:
+        monkeypatch.setenv("MOXTRAL_HOME", value)
+
+    assert data_dir() == tmp_path / ".moxtral"
+
+
+def test_data_dir_reads_moxtral_home_on_each_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MOXTRAL_HOME", "~/data")
+    assert data_dir() == tmp_path / "data"
+
+    monkeypatch.setenv("MOXTRAL_HOME", "relative")
+    assert data_dir() == Path("relative")
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX directory modes")
+def test_set_keeps_the_mode_of_an_existing_moxtral_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "shared"
+    home.mkdir(mode=0o755)
+    home.chmod(0o755)
+    monkeypatch.setenv("MOXTRAL_HOME", str(home))
+
+    ConfigStore(home / "config.toml").set("api-key", "secret")
+
+    assert stat.S_IMODE(home.stat().st_mode) == 0o755

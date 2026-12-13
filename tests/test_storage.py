@@ -535,3 +535,21 @@ def test_copy_of_a_missing_file_fails_without_writing(tmp_path: Path) -> None:
         ResultStore().copy(Operation.OCR, saved, output_dir)
 
     assert list(output_dir.iterdir()) == []
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX directory modes")
+def test_save_uses_moxtral_home_and_keeps_its_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "shared"
+    home.mkdir()
+    home.chmod(0o755)
+    monkeypatch.setenv("MOXTRAL_HOME", str(home))
+
+    saved = ResultStore(clock=fixed_clock).save(make_result(), "ocr", OutputFormat.MD)
+
+    assert saved.markdown is not None
+    assert saved.markdown.parent == home / "ocr"
+    assert home.stat().st_mode & 0o777 == 0o755
+    assert (home / "ocr").stat().st_mode & 0o777 == 0o700
+    assert not (tmp_path / ".moxtral").exists()

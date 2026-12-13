@@ -549,3 +549,32 @@ def test_config_write_commands_accept_global_options(tmp_path: Path) -> None:
     removed = runner.invoke(cli, ["config", "unset", *options, "api-key"])
     assert removed.exit_code == 0
     assert ConfigStore(path).load().api_key is None
+
+
+@pytest.mark.parametrize(("value", "expected"), [("data", "data"), ("  ", ".moxtral")])
+def test_config_path_follows_moxtral_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str, expected: str
+) -> None:
+    monkeypatch.setenv("MOXTRAL_HOME", str(tmp_path / value) if value.strip() else value)
+
+    result = CliRunner().invoke(cli, ["config", "path"])
+
+    assert result.exit_code == 0
+    assert result.stdout == f"{tmp_path / expected / 'config.toml'}\n"
+
+
+def test_config_option_wins_over_moxtral_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MOXTRAL_HOME", str(tmp_path / "data"))
+    path = tmp_path / "elsewhere.toml"
+
+    result = CliRunner().invoke(cli, ["--config", str(path), "config", "path"])
+
+    assert result.stdout == f"{path}\n"
+
+
+def test_config_help_mentions_moxtral_home() -> None:
+    result = CliRunner().invoke(cli, ["--help"])
+
+    assert "MOXTRAL_HOME" in result.output

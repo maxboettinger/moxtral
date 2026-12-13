@@ -2,13 +2,15 @@ from __future__ import annotations
 
 import errno
 import json
+import os
+import stat
 import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType
 
 import pytest
-from click.testing import CliRunner, _NamedTextIOWrapper
+from click.testing import CliRunner, Result, _NamedTextIOWrapper
 from conftest import Harness, make_audio, make_pdf
 
 import moxtral.cli.ocr as ocr_cli
@@ -17,6 +19,7 @@ from moxtral import __version__
 from moxtral.cli.main import cli
 from moxtral.config import ConfigStore
 from moxtral.mistral_client import MistralGateway
+from moxtral.storage import ResultStore
 
 # Runs each command line from argv in this interpreter, then reports the loaded modules.
 _LOADED_MODULES_SCRIPT = """
@@ -280,3 +283,107 @@ def test_usage_errors_redact_late_config(
     assert result.exit_code == 2
     assert "late-key" not in result.output
     assert "[REDACTED]" in result.stderr
+
+
+def _invoke_with_home(
+    harness: Harness, home: str, *arguments: str, env: dict[str, str] | None = None
+) -> Result:
+    return harness.runner.invoke(
+        cli, list(arguments), env={"MISTRAL_API_KEY": "", "MOXTRAL_HOME": home, **(env or {})}
+    )
+
+
+@pytest.mark.parametrize("operation", ["ocr"])
+def test_moxtral_home_holds_config_results_and_index(
+    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "data"
+    ConfigStore(home / "config.toml").set("api-key", "home-secret")
+    monkeypatch.setattr(ocr_cli, "create_result_store", ResultStore)
+    source = make_pdf(tmp_path)
+
+    result = _invoke_with_home(harness, str(home), "ocr", str(source))
+
+    assert result.exit_code == 0, result.stderr
+    assert harness.api_keys == ["home-secret"]
+    assert len(list((home / "ocr").glob("*.md"))) == 1
+    assert (home / "index.ndjson").read_text(encoding="utf-8").count("\n") == 1
+    assert not (tmp_path / ".moxtral").exists()
+
+
+@pytest.mark.parametrize("operation", ["ocr"])
+def test_config_option_with_moxtral_home_moves_only_the_config(
+    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "data"
+    monkeypatch.setattr(ocr_cli, "create_result_store", ResultStore)
+    source = make_pdf(tmp_path)
+
+    result = _invoke_with_home(
+        harness, str(home), "ocr", "--config", str(harness.config_path), str(source)
+    )
+
+    assert result.exit_code == 0, result.stderr
+    assert harness.api_keys == ["config-secret"]
+    assert len(list((home / "ocr").glob("*.md"))) == 1
+    assert (home / "index.ndjson").is_file()
+    assert not (home / "config.toml").exists()
+
+
+@pytest.mark.parametrize("operation", ["ocr"])
+def test_relative_moxtral_home_resolves_from_the_current_directory(
+    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ocr_cli, "create_result_store", ResultStore)
+    monkeypatch.chdir(tmp_path)
+    source = make_pdf(tmp_path)
+
+    result = _invoke_with_home(
+        harness, "rel", "ocr", str(source), env={"MISTRAL_API_KEY": "env-key"}
+    )
+
+    assert result.exit_code == 0, result.stderr
+    assert len(list((tmp_path / "rel" / "ocr").glob("*.md"))) == 1
+    assert (tmp_path / "rel" / "index.ndjson").is_file()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX directory modes")
+@pytest.mark.parametrize("operation", ["ocr"])
+@pytest.mark.parametrize("output_inside", [False, True], ids=["default", "output-dir-inside"])
+def test_new_moxtral_home_is_created_private(
+    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, output_inside: bool
+) -> None:
+    home = tmp_path / "new" / "data"
+    monkeypatch.setattr(ocr_cli, "create_result_store", ResultStore)
+    source = make_pdf(tmp_path)
+    output = ["--output-dir", str(home / "custom")] if output_inside else []
+
+    result = _invoke_with_home(
+        harness, str(home), "ocr", *output, str(source), env={"MISTRAL_API_KEY": "env-key"}
+    )
+
+    assert result.exit_code == 0, result.stderr
+    for directory in (home.parent, home):
+        assert stat.S_IMODE(directory.stat().st_mode) == 0o700
+    if not output_inside:
+        assert stat.S_IMODE((home / "ocr").stat().st_mode) == 0o700
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX directory modes")
+@pytest.mark.parametrize("operation", ["ocr"])
+def test_existing_moxtral_home_keeps_its_mode(
+    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "shared"
+    home.mkdir()
+    home.chmod(0o755)
+    monkeypatch.setattr(ocr_cli, "create_result_store", ResultStore)
+    source = make_pdf(tmp_path)
+
+    result = _invoke_with_home(
+        harness, str(home), "ocr", str(source), env={"MISTRAL_API_KEY": "env-key"}
+    )
+
+    assert result.exit_code == 0, result.stderr
+    assert stat.S_IMODE(home.stat().st_mode) == 0o755
+    assert stat.S_IMODE((home / "ocr").stat().st_mode) == 0o700
