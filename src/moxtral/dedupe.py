@@ -183,6 +183,10 @@ class DedupeIndex:
         window = timedelta(days=min(window_days, _MAX_WINDOW_DAYS))
         with handle:
             for line in handle:
+                # Parsing is the slow part. A JSON string without a backslash holds its
+                # value verbatim, so such a line cannot match unless it contains the key.
+                if "\\" not in line and content_key not in line:
+                    continue
                 candidate = _parse_entry(
                     line,
                     operation=operation,

@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -42,6 +43,12 @@ def make_file_source(path: Path, *, filename: str | None = None) -> InputSource:
         filename=filename if filename is not None else path.name,
         path=path,
     )
+
+
+def _utf16_escapes(text: object) -> list[str]:
+    """Spell every UTF-16 unit of `text` as a JSON `\\uXXXX` escape."""
+    encoded = str(text).encode("utf-16-be")
+    return [f"\\u{encoded[i : i + 2].hex()}" for i in range(0, len(encoded), 2)]
 
 
 def make_url_source(value: str) -> InputSource:
@@ -501,6 +508,101 @@ def test_lookup_ignores_corrupt_unknown_schema_and_non_dict_lines(
 
     assert match is not None
     assert match.model == "mistral-ocr-latest"
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "sha256:abc123",
+        "url:https://example.test/Gebühren/雪/😀.pdf",
+        'url:https://example.test/a"b\\c.pdf',
+        "url:https://example.test/a%20b.pdf?x=1&y=<2>",
+    ],
+    ids=["sha256", "non-ascii-url", "quote-and-backslash-url", "plain-url"],
+)
+@pytest.mark.parametrize(
+    "encode",
+    [
+        pytest.param(
+            lambda entry: json.dumps(entry, sort_keys=True, separators=(",", ":")), id="as-written"
+        ),
+        pytest.param(json.dumps, id="other-key-order-and-spaces"),
+        pytest.param(
+            lambda entry: json.dumps(entry, ensure_ascii=False, separators=(" , ", " : ")),
+            id="unescaped-non-ascii",
+        ),
+        pytest.param(
+            lambda entry: json.dumps(entry, ensure_ascii=False).replace("/", "\\/"),
+            id="escaped-slashes",
+        ),
+        pytest.param(
+            lambda entry: json.dumps(entry).replace(
+                json.dumps(entry["content_key"]),
+                '"' + "".join(_utf16_escapes(entry["content_key"])) + '"',
+            ),
+            id="every-character-escaped",
+        ),
+    ],
+)
+def test_lookup_matches_every_json_spelling_of_the_content_key(
+    tmp_path: Path, key: str, encode: Callable[[dict[str, JSONValue]], str]
+) -> None:
+    entry: dict[str, JSONValue] = {
+        "schema_version": 1,
+        "operation": "ocr",
+        "content_key": key,
+        "request_fingerprint": "fingerprint-1",
+        "source": {"kind": "url", "value": "remote", "filename": "remote"},
+        "model": "expected",
+        "saved_at": "2026-07-01T00:00:00Z",
+        "artifacts": {"markdown": None, "json": None},
+    }
+    line = encode(entry)
+    assert json.loads(line) == entry
+    other = json.dumps({**entry, "content_key": "sha256:other", "model": "other"})
+    index_path = tmp_path / "index.ndjson"
+    index_path.write_text(f"{other}\n{line}\n{other}\n", encoding="utf-8")
+    index = DedupeIndex(index_path, clock=FakeClock(datetime(2026, 7, 2, tzinfo=UTC)))
+
+    match = index.lookup(
+        operation=Operation.OCR,
+        content_key=key,
+        request_fingerprint="fingerprint-1",
+        window_days=30.0,
+        require_markdown=False,
+        require_json=False,
+    )
+
+    assert match is not None
+    assert match.model == "expected"
+
+
+def test_lookup_ignores_the_content_key_in_other_fields(tmp_path: Path) -> None:
+    key = "url:https://example.test/a.pdf"
+    entry: dict[str, JSONValue] = {
+        "schema_version": 1,
+        "operation": "ocr",
+        "content_key": "sha256:other",
+        "request_fingerprint": "fingerprint-1",
+        "source": {"kind": "url", "value": key, "filename": key},
+        "model": key,
+        "saved_at": "2026-07-01T00:00:00Z",
+        "artifacts": {"markdown": None, "json": None},
+    }
+    index_path = tmp_path / "index.ndjson"
+    index_path.write_text(json.dumps(entry) + "\n", encoding="utf-8")
+    index = DedupeIndex(index_path, clock=FakeClock(datetime(2026, 7, 2, tzinfo=UTC)))
+
+    match = index.lookup(
+        operation=Operation.OCR,
+        content_key=key,
+        request_fingerprint="fingerprint-1",
+        window_days=30.0,
+        require_markdown=False,
+        require_json=False,
+    )
+
+    assert match is None
 
 
 def test_record_creates_the_index_file_with_private_permissions(
