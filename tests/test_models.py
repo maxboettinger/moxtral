@@ -617,7 +617,7 @@ def test_compact_schema_removes_whitespace_and_keeps_key_order_and_text() -> Non
             id="huge-integer",
         ),
         ('{"type": "object", "title": "\\ud800"}', "strict JSON does not allow"),
-        # pytest puts the id into an environment variable, which Windows limits to 32,767 characters.
+        # pytest puts the id into an environment variable. Windows allows 32,767 characters there.
         pytest.param(
             '{"type": "object", "a": ' + "[" * 100_000 + "]" * 100_000 + "}",
             "nested too deeply",
