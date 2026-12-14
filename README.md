@@ -50,6 +50,18 @@ moxtral transcribe interview.mp3 --diarize --stdout --no-save > interview.md
 
 # Save all scan results in the notes directory.
 moxtral ocr scans/*.png --output-dir notes
+
+# Extract the fields of a JSON Schema from an invoice.
+moxtral ocr invoice.pdf --document-schema invoice.schema.json
+
+# Bias a transcript toward your own vocabulary, one entry per line.
+moxtral transcribe interview.mp3 --context-bias-file vocabulary.txt
+```
+
+A schema file holds a bare JSON Schema of an object. Annotated pages cost more.
+
+```json
+{"type": "object", "properties": {"total": {"type": "number"}}, "required": ["total"]}
 ```
 
 ## Results

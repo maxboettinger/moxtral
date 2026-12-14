@@ -56,7 +56,8 @@ request options once with `validate_options()` (the `*_request_factory` from
 `models.py`; a bad value is a `click.UsageError`, exit 2, before any source and
 with no NDJSON), and hands off to `run_batch()` in `runner.py` with a
 `BatchPlan` (operation, request builder,
-service/store factories, markdown formatter) plus `OutputOptions` and
+service/store factories, markdown formatter, and for OCR a `result_warning` for
+a missing or invalid annotation, which `--quiet` hides) plus `OutputOptions` and
 `DedupeOptions` from `build_batch_options()`. The actual retry behavior against
 the API lives in [`mistral_client.py`](../mistral_client.py), not here; this
 layer only carries the `--retries` count through.
@@ -134,7 +135,9 @@ Broken config files fail with `_ConfigSetupError` (exit 3, `EXIT_SETUP`).
 `report_error` (translates via [`errors.py`](../errors.py) and writes safe
 output), and `safe_terminal_text` (strips control sequences and redacts). API
 key resolution lives on `ConfigStore.resolve_api_key` in
-[`config.py`](../config.py). `common.py` also holds the shared Click option
+[`config.py`](../config.py). `read_option_file` reads the schema files and the
+`--context-bias-file` file as UTF-8, and a failure is a usage error. `common.py`
+also holds the shared Click option
 validators `positive_days` and `nonnegative_integer` (used by `ocr.py` and
 `runner.py`'s `batch_options`).
 

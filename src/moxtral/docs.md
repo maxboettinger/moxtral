@@ -51,12 +51,17 @@ Everything the internal code passes around is defined in
 depend on Click or the SDK. The `ocr_request_factory` / `transcription_request_factory`
 validators are the single validation gate. Each validates the options once and
 returns a builder that adds the source, so a bad option fails before any source.
-They normalize page ranges, enforcing the
-`--language`/`--timestamps` incompatibility on Voxtral 2 models (Voxtral 3 allows
-`segment` with language and rejects `word`), de-duplicating timestamp granularities, bounding context-bias, converting `--timeout` seconds to the
-SDK's `timeout_ms`, and rejecting a negative `retries` (default `DEFAULT_RETRIES
-= 3`). `retries` is echoed into `ocr_request_metadata()`/
-`transcription_request_metadata()` alongside the other saved options.
+They normalize page ranges, enforcing the `--language`/`--timestamps`
+incompatibility on Voxtral 2 models (Voxtral 3 allows `segment` with language
+and rejects `word`), de-duplicating timestamp granularities, limiting
+context-bias to 100 entries on Voxtral 2, turning on `include_blocks` for
+`block` confidence, checking annotation schemas and keeping them as compact JSON
+text, converting `--timeout` seconds to the SDK's `timeout_ms`, and rejecting a
+negative `retries` (default `DEFAULT_RETRIES = 3`). `retries` is echoed into
+`ocr_request_metadata()`/ `transcription_request_metadata()` alongside the other
+saved options. Annotation schemas and the prompt appear there only as SHA-256
+digests, and only when used, so that requests without them keep their
+fingerprint.
 
 `sources.py` resolves each raw argument into an `InputSource` for a given
 `Operation`: Windows drive paths and scheme-less values become local files
@@ -66,24 +71,26 @@ derived filename and decides the OCR variant (`image_url` vs `document_url`)
 from MIME type or URL suffix.
 
 `mistral_client.MistralGateway` maps a request to SDK kwargs, opens the client
-per call, and — critically — converts the SDK response into a strict plain-JSON
-mapping via `model_dump(mode="json", exclude_unset=True)` plus recursive
-validation, so no SDK object ever escapes this module. Local OCR files are
-base64 data URLs; local transcription files are streamed as open binary handles
-with their filename; URL sources use the SDK's `file_url`. It is also the only
-place that maps the domain `retries` count onto the SDK's retry behavior:
-`_retry_config()` converts an attempt count into the SDK's time-budgeted
-exponential-backoff `RetryConfig`/`BackoffStrategy` (there's no attempt-count
-knob, only a `max_elapsed_time` budget), returning `None` — and omitting the
-`retries` kwarg entirely — when the request's `retries` is `0`. Retries cover
-HTTP 429/5xx and connection/timeout failures and only add latency: a call that
-never succeeds is never billed.
+per call (it decodes the schemas into the strict `json_schema` wrapper and
+always sends `include_blocks`, because the SDK default changed), and —
+critically — converts the SDK response into a strict plain-JSON mapping via
+`model_dump(mode="json", exclude_unset=True)` plus recursive validation, so no
+SDK object ever escapes this module. Local OCR files are base64 data URLs; local
+transcription files are streamed as open binary handles with their filename; URL
+sources use the SDK's `file_url`. It is also the only place that maps the domain
+`retries` count onto the SDK's retry behavior: `_retry_config()` converts an
+attempt count into the SDK's time-budgeted exponential-backoff
+`RetryConfig`/`BackoffStrategy` (there's no attempt-count knob, only a
+`max_elapsed_time` budget), returning `None` — and omitting the `retries` kwarg
+entirely — when the request's `retries` is `0`. Retries cover HTTP 429/5xx and
+connection/timeout failures and only add latency: a call that never succeeds is
+never billed.
 
 `formatters.py` deterministically renders `ApiResult` to Markdown (provenance
-header + per-page or per-segment content), builds `--json` NDJSON records
-(`RECORD_SCHEMA_VERSION = 2`: `ok`, `error`, `dry_run`, `skipped` with `saved`,
-`not_processed`, and `summary` with `not_processed`), and
-builds the stable JSON envelope (`schema_version`, `created_at`, `source`,
+header + per-page or per-segment content, plus fenced annotation blocks), builds
+`--json` NDJSON records (`RECORD_SCHEMA_VERSION = 2`: `ok`, `error`, `dry_run`,
+`skipped` with `saved`, `not_processed`, and `summary` with `not_processed`),
+and builds the stable JSON envelope (`schema_version`, `created_at`, `source`,
 `request`, `response`, `cli_version`), omitting internal/secret-like request
 keys and escaping DEL and C1 control characters in saved JSON. `storage.py`
 writes those bytes atomically and collision-safely with UTC-timestamped

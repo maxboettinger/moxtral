@@ -135,7 +135,13 @@ source without an outcome, then the summary, so the summary exists after an
 abort. It is missing only after a closed pipe, a failed write, or a stdout write
 cut off by Ctrl-C. New request options are added to the `*_request_factory`
 validators in `models.py` and echoed into `*_request_metadata()` so they land in
-the saved JSON envelope, the NDJSON records, and `--dry-run` output.
+the saved JSON envelope, the NDJSON records, and `--dry-run` output. The metadata
+is also the dedupe fingerprint, so a new key appears only when its option is used
+and existing index entries still match. Annotation schemas are kept as compact JSON
+text (the request stays immutable), and the metadata holds only SHA-256 digests of
+schema and prompt. Option files (schemas, `--context-bias-file`) are read by
+`read_option_file` (`cli/common.py`). `BatchPlan.result_warning` names what is
+missing from a paid result that is still saved and indexed; `--quiet` hides it.
 
 ## Notes
 
