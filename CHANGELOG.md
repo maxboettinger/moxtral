@@ -6,6 +6,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-14
+
 ### Changed
 
 - Remove the 100-entry limit of `--context-bias` on Voxtral 3 and unknown models.
