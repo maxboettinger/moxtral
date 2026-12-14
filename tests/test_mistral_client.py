@@ -1083,14 +1083,19 @@ def test_retries_send_the_clips_read_before_the_file_changed(tmp_path: Path) -> 
     assert bodies == [(expected, (tmp_path / "call.mp3").read_bytes())] * 2
 
 
-class _IgnoreSelectorAnnouncement(logging.Filter):
+class _IgnoreAsyncioStartup(logging.Filter):
+    _announcements = (
+        ("selector_events.py", f"Using selector: {selectors.DefaultSelector.__name__}"),
+        ("proactor_events.py", "Using proactor: IocpProactor"),
+    )
+
     def filter(self, record: logging.LogRecord) -> bool:
         return not (
             record.name == "asyncio"
             and record.levelno == logging.DEBUG
-            and record.filename == "selector_events.py"
-            and record.getMessage() == f"Using selector: {selectors.DefaultSelector.__name__}"
+            and (record.filename, record.getMessage()) in self._announcements
             and not record.exc_info
+            and not record.exc_text
             and not record.stack_info
         )
 
@@ -1099,15 +1104,48 @@ class _IgnoreSelectorAnnouncement(logging.Filter):
 def diagnostics(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> Iterator[Callable[[], str]]:
-    """Capture all warnings and all logs except asyncio's selector announcement."""
+    """Capture all warnings and all logs except asyncio's event loop startup announcements."""
     monkeypatch.setenv("MISTRAL_DEBUG", "1")
     caplog.set_level(logging.DEBUG)
     with (
-        caplog.filtering(_IgnoreSelectorAnnouncement()),
+        caplog.filtering(_IgnoreAsyncioStartup()),
         warnings.catch_warnings(record=True) as caught,
     ):
         warnings.simplefilter("always")
         yield lambda: caplog.text + "".join(str(warning.message) for warning in caught)
+
+
+@pytest.mark.parametrize(
+    ("source", "message", "other_source"),
+    [
+        (
+            "selector_events.py",
+            f"Using selector: {selectors.DefaultSelector.__name__}",
+            "proactor_events.py",
+        ),
+        ("proactor_events.py", "Using proactor: IocpProactor", "selector_events.py"),
+    ],
+)
+def test_diagnostics_ignore_only_asyncio_startup(
+    diagnostics: Callable[[], str], source: str, message: str, other_source: str
+) -> None:
+    record = logging.LogRecord("asyncio", logging.DEBUG, source, 633, message, (), None)
+    logging.getLogger(record.name).handle(record)
+    assert diagnostics() == ""
+
+    for change in (
+        {"msg": f"{message} {_PRIVATE}"},
+        {"filename": other_source},
+        {"levelno": logging.INFO},
+        {"name": "other"},
+        {"exc_info": (ValueError, ValueError(_PRIVATE), None)},
+        {"exc_text": _PRIVATE},
+        {"stack_info": _PRIVATE},
+    ):
+        near_miss = logging.makeLogRecord(vars(record) | change)
+        before = diagnostics()
+        logging.getLogger(near_miss.name).handle(near_miss)
+        assert diagnostics() != before, change
 
 
 def _assert_private(text: str) -> None:
