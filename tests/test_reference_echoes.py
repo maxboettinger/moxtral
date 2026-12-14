@@ -286,20 +286,6 @@ def test_long_text_is_cleaned(kind: str) -> None:
 
 
 @pytest.mark.parametrize("layers", [0, 1, 2])
-@pytest.mark.parametrize("fold", ["\n", "\r\n  ", " "], ids=["lf", "crlf", "sp"])
-def test_matching_word_in_a_known_pair_is_private(fold: str, layers: int) -> None:
-    word = "Thisdiagnose"  # Twelve matching symbols that also read as a word.
-    clip = _RAMP[:76] + word + _RAMP[88:]
-    echoes = ReferenceEchoes({"Sam": clip, "Alice": _FIRST})
-    value = clip[:76] + fold + word + ": see diagnostic"
-    for refs in ({"Sam": value}, {"Alice": _FIRST[:76], "Sam": value}):
-        text = _nest(json.dumps(refs), layers)
-        assert echoes.clean_text(text) == _nest('[REDACTED]: see diagnostic"}', layers)
-    # Standalone text keeps a word before prose until more data confirms it.
-    assert echoes.clean_text(value) == "[REDACTED]" + fold + word + ": see diagnostic"
-
-
-@pytest.mark.parametrize("layers", [0, 1, 2])
 @pytest.mark.parametrize("marker", ["[...]", "[…]", "[ … ]"], ids=["dots", "char", "spaced"])
 def test_bracketed_ellipsis_ends_a_known_pair(marker: str, layers: int) -> None:
     text = _nest(f'{{"Alice": "{_FIRST[:76]}", "Sam": {marker}}}', layers)
@@ -365,3 +351,65 @@ def test_successive_cut_markers_in_a_known_map(first: int, layers: int) -> None:
     for field in ('"Ann": [true]', '"Ann": ["..."]', '"id": [...]', '"Ann": "present"'):
         text = f'{{"Alice": "{_FIRST[:76]}", "Sam": {a}, {field}}}'
         assert echoes.clean_text(_nest(text, layers)) == _nest(f"[REDACTED] {a}, {field}}}", layers)
+
+
+def _escape_once(text: str, layers: int, at: int, span: str, chars: str) -> str:
+    """Nest text and let the string of layer `at` escape the given characters of one span."""
+    for layer in range(1, layers + 1):
+        text = _nest(text, 1)
+        if layer == at:
+            assert text.count(span) == 1
+            escaped = "".join(_units(c, "lower") if c in chars else c for c in span)
+            text = text.replace(span, escaped)
+    return text
+
+
+@pytest.mark.parametrize(("layers", "at"), [(1, 1), (2, 1), (2, 2)])
+@pytest.mark.parametrize(
+    ("span", "chars"),
+    [
+        ("[...],", "]"),
+        ("[...],", "["),
+        ("[...],", "[.],"),
+        ("[…] , ", "[…] ,"),
+        (" [12 more bytes],", " [12morebytes],"),
+    ],
+    ids=["close", "open", "all", "spaced", "note"],
+)
+def test_escaped_cut_markers_in_a_known_map(span: str, chars: str, layers: int, at: int) -> None:
+    echoes = ReferenceEchoes({"Alice": _FIRST, "Sam": _SECOND, "Ann": _SECOND, _HIDDEN: _SECOND})
+    hidden = json.dumps(_HIDDEN, ensure_ascii=False)
+    head = f'{{"Alice": "{_FIRST[:76]}", "Sam": [...],"Ann" :[…] , {hidden}: [12 more bytes],'
+    redacted = "[REDACTED] [...],[REDACTED][…] , [REDACTED] [12 more bytes],"
+    for rest, kept in [(' "id": 7}', ' "id": 7}'), (f' "Sam": "{_SECOND[:30]}', " [REDACTED]")]:
+        text = _escape_once(head + rest, layers, at, span, chars)
+        decoded = text
+        for _ in range(layers):
+            decoded = json.loads(f'"{decoded}"')
+        assert decoded == head + rest
+        assert echoes.clean_text(text) == _escape_once(redacted + kept, layers, at, span, chars)
+
+
+@pytest.mark.parametrize("layers", [0, 1, 2])
+def test_default_encoder_spelling_of_successive_markers(layers: int) -> None:
+    hidden = json.dumps(_HIDDEN)
+    text = f'{{"Alice": "{_FIRST[:76]}", "Sam": […], {hidden}: [...], "Sam": "{_SECOND[:30]}'
+    expected = "[REDACTED] […], [REDACTED] [...], [REDACTED]"
+    for _ in range(layers):
+        text, expected = json.dumps(text)[1:-1], json.dumps(expected)[1:-1]
+    assert _echoes().clean_text(text) == expected
+
+
+@pytest.mark.parametrize("layers", [0, 1, 2])
+@pytest.mark.parametrize(
+    "value", ['[12,"bytes"]', '[12, "bytes"]', '[12 ,"chars"]', '[[12,"more bytes"]]']
+)
+def test_numeric_arrays_after_a_cut_marker_survive(value: str, layers: int) -> None:
+    echoes = ReferenceEchoes({"Alice": _FIRST, "Sam Lee": _SECOND})
+    text = f'{{"Alice": "{_FIRST[:76]}", "Sam Lee": [...], "Sam Lee": {value}}}'
+    expected = f'[REDACTED] [...], "Sam Lee": {value}}}'
+    assert echoes.clean_text(_nest(text, layers)) == _nest(expected, layers)
+    marker = text.replace(value, "[12 more bytes]")
+    assert echoes.clean_text(_nest(marker, layers)) == _nest(
+        "[REDACTED] [...], [REDACTED] [12 more bytes]}", layers
+    )

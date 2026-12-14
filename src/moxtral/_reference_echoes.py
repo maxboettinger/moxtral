@@ -18,8 +18,17 @@ _BLANK = rf"(?:[^\S\r\n]|{_ESCAPE}(?:[tf]|u00(?:09|0[bBcC]|20)))"
 _SPACE = rf"(?:{_BLANK}|[\r\n]|{_ESCAPE}(?:[rn]|u000[aAdD]))*+"
 _QUOTE = rf'(?:(?:{_ESCAPE})?"|{_ESCAPE}u0022)'
 _GAP = re.compile(_SPACE)
-_COLON = re.compile(rf"{_SPACE}:")
-_COMMA = re.compile(rf"{_SPACE},{_SPACE}")
+
+
+def _symbol(char: str) -> str:
+    forms = char + {"+": "-", "/": "_"}.get(char, "")
+    codes = "|".join(f"{ord(form):02x}" for form in forms)
+    slash = "/|" if char == "/" else ""
+    return rf"(?:[{re.escape(forms)}]|{_ESCAPE}(?:{slash}u00(?i:{codes})))"
+
+
+_COLON = re.compile(rf"{_SPACE}{_symbol(':')}")
+_COMMA = re.compile(rf"{_SPACE}{_symbol(',')}{_SPACE}")
 _BRACE = re.compile(rf"{_SPACE}\}}")
 _LINE_END = re.compile(rf'{_BLANK}*+(?=["\r\n]|\Z)')
 _NON_STRING = re.compile(r"-?\d|true|false|null|\{")
@@ -45,11 +54,11 @@ _HEADER = 16  # RIFF, size and WAVE
 _EVIDENCE = 4
 _NOTE = (
     r"[^\w\r\n]{0,8}(?:truncated|snip(?:ped)?|omitted|elided"
-    r"|\d+\W{1,2}(?:more\W)?(?:chars?|characters|bytes))\b"
+    rf"|\d+{_BLANK}{{1,2}}(?:more{_BLANK}{{1,2}})?(?:chars?|characters|bytes))\b"
 )
 _DOTS = rf"\.{{2,}}|…|{_ESCAPE}u2026"
 _ELISION = re.compile(rf"{_SPACE}(?:{_DOTS}|{_NOTE}[^\w\r\n]{{0,8}}){_SPACE}")
-# A marker such as [...] or [truncated] that stands in for a whole value.
+# A marker such as [...] or [truncated] that stands in for a whole value, matched decoded.
 _MARKER = re.compile(rf"\[{_SPACE}(?:{_DOTS}|{_NOTE}[^\w\r\n\]]{{0,8}}){_SPACE}\]")
 # What may stand between a cut value and its closing quote.
 _TAIL = re.compile(rf"\W*|{_NOTE}.*", re.DOTALL)
@@ -184,13 +193,6 @@ def _suffix_end(text: str, pos: int, clips: Iterable[str]) -> int:
     return best
 
 
-def _symbol(char: str) -> str:
-    forms = char + {"+": "-", "/": "_"}.get(char, "")
-    codes = "|".join(f"{ord(form):02x}" for form in forms)
-    slash = "/|" if char == "/" else ""
-    return rf"(?:[{re.escape(forms)}]|{_ESCAPE}(?:{slash}u00(?i:{codes})))"
-
-
 def _shared_start(text: str, candidates: Iterable[str]) -> int:
     """Count the characters that the text shares with the start of the closest candidate."""
 
@@ -220,7 +222,8 @@ class ReferenceEchoes:
         headers = {clip[:_HEADER] for clip in clips.values()}
         header = "|".join(_SPACE.join(map(_symbol, header)) for header in headers)
         self._start = re.compile(
-            rf'(?:(?P<quote>{_QUOTE})?\{{|,){_SPACE}(?=["\\])|(?P<clip>{header})'
+            rf'(?:(?P<quote>{_QUOTE})?\{{|(?P<comma>{_symbol(",")})){_SPACE}(?=["\\])'
+            rf"|(?P<clip>{header})"
         )
 
     def is_entry(self, value: str, *, transcript: bool) -> bool:
@@ -309,11 +312,13 @@ class ReferenceEchoes:
             # An array belongs to another field unless it is a cut marker such as
             # [truncated], [...] or [12 more bytes]. A quoted marker is still a JSON string.
             if quote == "[":
-                first, _ = _char(text, _skip_space(text, start), depth)
-                if first in {'"', "{", "[", "]"} or not _ELISION.match(text, start):
+                # An enclosing string may escape any character of the marker.
+                inner, offsets = _decode(text, value, depth, _TAIL_LIMIT)
+                first = inner[1:].lstrip(" \t\r\n")[:1]
+                if first in {'"', "{", "[", "]"} or not _ELISION.match(inner, 1):
                     return None
-                if marker := _MARKER.match(text, value):
-                    return colon.end(), marker.end()
+                if marker := _MARKER.match(inner):
+                    return colon.end(), offsets[marker.end()]
             partial = self._cut_end(text, value, "")
             return partial if partial and partial[0] > value else (colon.end(), None)
         end, size = self._clip_end(text, start, pair=True)
@@ -371,7 +376,7 @@ class ReferenceEchoes:
                 resume = comma.end() if comma else None
                 break
             if not comma:
-                if not match[0].startswith(",") and (brace := _BRACE.match(text, end)):
+                if not match["comma"] and (brace := _BRACE.match(text, end)):
                     end = brace.end()
                 break
             pos = comma.end()
@@ -392,7 +397,7 @@ class ReferenceEchoes:
                 end, resume = found
                 if (quote := match["quote"]) and text.startswith(quote, end):
                     end += len(quote)
-            before = pos if match[0].startswith(",") else match.start()
+            before = pos if match["comma"] else match.start()
             parts.extend((text[start:before], "[REDACTED]"))
             start = pos = end
         parts.append(text[start:])
