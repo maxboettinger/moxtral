@@ -220,16 +220,20 @@ def _segment_parts(value: object, *, named: bool) -> tuple[str, str | None, str]
     return f"[{start_text}{_TIMESTAMP_SEPARATOR}{end_text}]", speaker, text
 
 
-def has_labeled_segments(response: JSONMapping) -> bool:
+def has_renderable_segments(response: JSONMapping, *, require_labels: bool = False) -> bool:
     """Check the same segments and times that Markdown can render."""
     segments = response.get("segments")
     if not isinstance(segments, list) or not segments:
         return False
     for segment in segments:
         parts = _segment_parts(segment, named=True)
-        if parts is None or parts[1] is None:
+        if parts is None or (require_labels and parts[1] is None):
             return False
     return True
+
+
+def has_labeled_segments(response: JSONMapping) -> bool:
+    return has_renderable_segments(response, require_labels=True)
 
 
 def format_transcription_markdown(result: ApiResult) -> str:

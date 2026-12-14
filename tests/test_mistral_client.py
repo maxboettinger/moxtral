@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import base64
 import inspect
 import json
@@ -10,7 +9,7 @@ import traceback
 import warnings
 from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import AbstractContextManager, closing, contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import replace
 from email import policy
 from email.message import MIMEPart
@@ -1224,13 +1223,19 @@ def test_reference_errors_never_reach_global_telemetry(
     assert "ordinary" in str(start_span.return_value.add_event.call_args)
 
 
-@pytest.mark.parametrize("case", ["syntax", "usage", "model", "language", "empty", "no-text"])
+@pytest.mark.parametrize(
+    "case", ["syntax", "usage", "model", "language", "empty", "no-text", "partial", "silent"]
+)
 def test_recovery_rejects_bad_transcripts_even_with_invalid_segments(
     tmp_path: Path, diagnostics: Callable[[], str], case: str
 ) -> None:
     payload = _speaker_payload(segments=[{"text": _PRIVATE}], extra=_ALICE_CLIP)
     if case == "no-text":
         del payload["text"]
+    elif case == "partial":
+        payload.update(text="", segments=[_segment("Alice", 1), {"text": "No times"}])
+    elif case == "silent":
+        payload.update(text="", segments=[{**_segment("Alice", 1), "text": " ", "speaker_id": 1}])
     elif case == "empty":
         payload["text"] = "  "
     elif case != "syntax":
@@ -1296,9 +1301,7 @@ def test_successful_reference_call_logs_nothing(
 
     gateway = _transport_gateway(handle)
     gateway.transcribe(_speaker_request(tmp_path))
-    # Unrelated event loops can announce their selector while DEBUG capture is active.
-    with closing(asyncio.SelectorEventLoop()):
-        assert diagnostics() == ""
+    assert diagnostics() == ""
 
     # The same call without references logs as before, also after a private one.
     gateway.transcribe(_speaker_request(tmp_path, ()))
@@ -1401,6 +1404,63 @@ def test_formatted_maps_and_clip_fragments_are_private(tmp_path: Path) -> None:
             'keep {"status": "[REDACTED]"} beside [REDACTED]',
             "maps [REDACTED] and [REDACTED]",
         ],
+    )
+
+
+@pytest.mark.parametrize("case", ["mime", "url", "escaped", "double", "cut", "cut-pair", "short"])
+def test_wrapped_clips_and_incomplete_maps_are_private(tmp_path: Path, case: str) -> None:
+    hidden = 'Jörg "{青}"'
+    wav = wav_bytes(fill=255)
+    references = (SpeakerReference(hidden, wav), _REFERENCES[0])
+    encoded = base64.b64encode(wav).decode()
+    wrapped = base64.encodebytes(wav).decode().rstrip()
+    if case == "mime":
+        echo = wrapped
+    elif case == "url":
+        echo = wrapped.replace("/", "_").replace("+", "-").replace("\n", "\r\n").rstrip("=")
+    elif case == "escaped":
+        echo = json.dumps({hidden: wrapped + "\n"}).replace("/", r"\/")
+    elif case == "double":
+        echo = json.dumps(json.dumps({hidden: wrapped}, indent=2).replace("/", r"\/"))
+    elif case == "short":
+        echo = "\r".join(encoded[i : i + 8] for i in range(0, len(encoded), 8))
+    elif case == "cut":
+        echo = json.dumps({hidden: encoded[:64]})[:-2]
+    else:
+        echo = json.dumps({"Alice": _ALICE_CLIP, hidden: encoded[:64]})[:-1]
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        clips = {hidden: wrapped + "\n", "Alice": _ALICE_CLIP[:64] + "…"}
+        return httpx2.Response(
+            200,
+            json=_speaker_payload(
+                text=f"Before {echo}\nAfter this.",
+                extra=[{f"key {echo}": [echo, clips]}],
+            ),
+        )
+
+    result = _transport_gateway(handle).transcribe(_speaker_request(tmp_path, references))
+    assert result == _speaker_payload(
+        text="Before [REDACTED]\nAfter this.",
+        extra=[{"key [REDACTED]": ["[REDACTED]", {}]}],
+    )
+
+
+def test_speaker_named_text_preserves_speech_after_a_clip_fragment(tmp_path: Path) -> None:
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(
+            200,
+            json=_speaker_payload(
+                text=f"{_ALICE_CLIP[:64]} then speech.",
+                segments=[_segment("text", 0)],
+                extra={"text": _ALICE_CLIP[:64]},
+            ),
+        )
+
+    references = (SpeakerReference("text", _ALICE_WAV),)
+    result = _transport_gateway(handle).transcribe(_speaker_request(tmp_path, references))
+    assert result == _speaker_payload(
+        text="[REDACTED] then speech.", segments=[_segment("text", 0)], extra={}
     )
 
 

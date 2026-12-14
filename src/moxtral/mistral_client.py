@@ -23,6 +23,7 @@ from opentelemetry.trace import NoOpTracerProvider
 from pydantic import ValidationError
 
 from moxtral.errors import translate_private_exception
+from moxtral.formatters import has_renderable_segments
 from moxtral.models import (
     InputSource,
     JSONMapping,
@@ -198,7 +199,37 @@ def _suppressed_diagnostics() -> Generator[None]:
 
 
 _JSON_NAME = r'"(?:[^"\\]++|\\.)*+"'
-_BASE64URL = str.maketrans("+/", "-_")
+_QUOTED_JSON_NAME = r'\\"(?:[^"\\]++|\\\\(?:\\\\|\\"|[^"\\]))*+\\"'
+_BASE64_PLAIN = str.maketrans("-_", "+/", "\\")
+_BASE64_SYMBOLS = {"+": "[+-]", "/": r"\\{0,2}[/_]"}
+_BREAK = r"(?:[\r\n]|\\{1,2}[rn])"
+_BASE64_LINE = r"(?:[A-Za-z0-9+/_-]++|\\{1,2}/)*+={0,2}"
+_CONTINUATION = re.compile(rf"{_BREAK}++({_BASE64_LINE})")
+_HEADER_LENGTH = 16
+
+
+def _strip_continuations(text: str, token: re.Pattern[str], clips: Mapping[str, str]) -> str:
+    """Keep the first line for redaction. Only consume lines that continue this clip."""
+    if not any(br in text for br in ("\n", "\r", r"\n", r"\r")):
+        return text
+    parts: list[str] = []
+    start = end = 0
+    while match := token.search(text, end):
+        end = match.end()
+        offset = _HEADER_LENGTH + len(match[1].translate(_BASE64_PLAIN))
+        while line := _CONTINUATION.match(text, end):
+            chunk = line[1].translate(_BASE64_PLAIN)
+            if not chunk or not any(clip.startswith(chunk, offset) for clip in clips.values()):
+                break
+            offset += len(chunk)
+            end = line.end()
+        if end > match.end():
+            parts.append(text[start : match.end()])
+            start = end
+    if not parts:
+        return text
+    parts.append(text[start:])
+    return "".join(parts)
 
 
 def _without_references(
@@ -210,18 +241,21 @@ def _without_references(
     """
     # The first 16 base64 characters encode RIFF, the file size and WAVE. Match the rest
     # of that token even if truncated, without copying or scanning each clip per segment.
-    prefixes = {clip[:16] for clip in clips.values()}
-    prefixes |= {prefix.translate(_BASE64URL) for prefix in prefixes}
-    prefixes |= {prefix.replace("/", r"\/") for prefix in prefixes}
-    alternatives = "|".join(re.escape(prefix) for prefix in prefixes)
-    # Match a whole JSON map before individual tokens. JSON may escape slashes in base64.
-    # Possessive repeats keep long clips and escaped names out of backtracking.
-    token = rf"(?:{alternatives})(?:[A-Za-z0-9+/_-]++|\\/)*+={{0,2}}"
-    pair = rf'{_JSON_NAME}\s*:\s*"{token}(?:\.\.\.|…)?"'
-    echo = re.compile(rf"\{{\s*{pair}(?:\s*,\s*{pair})*+\s*\}}|{token}")
+    prefixes = {clip[:_HEADER_LENGTH] for clip in clips.values()}
+    alternatives = "|".join(
+        rf"{_BREAK}*+".join(_BASE64_SYMBOLS.get(c, c) for c in prefix) for prefix in prefixes
+    )
+    token = re.compile(rf"(?:{alternatives})({_BASE64_LINE})")
+    # A quoted JSON map escapes its delimiters too. A truncated one can end mid-value.
+    name = rf"(?:{_JSON_NAME}|{_QUOTED_JSON_NAME})"
+    space = r"(?:\s|\\{1,2}[rnt])*+"
+    clip_value = re.compile(rf"{token.pattern}(?:\.\.\.|…)?")
+    pair = rf'{name}{space}:{space}\\?"{clip_value.pattern}(?:{space}\\?")?'
+    reference_map = rf'"?\{{{space}{pair}(?:{space},{space}{pair})*+(?:{space}\}}"?)?'
+    echo = re.compile(rf"{reference_map}|{token.pattern}")
 
     def clean_text(text: str) -> str:
-        return echo.sub("[REDACTED]", text)
+        return echo.sub("[REDACTED]", _strip_continuations(text, token, clips))
 
     def clean(value: JSONValue) -> JSONValue:
         if isinstance(value, str):
@@ -236,8 +270,12 @@ def _without_references(
         cleaned: dict[str, JSONValue] = {}
         collisions: dict[str, int] = {}
         for key, value in mapping.items():
-            if key == "speaker_references" or (
-                key in clips and isinstance(value, str) and echo.match(value)
+            if key == "speaker_references":
+                continue
+            if (
+                key in clips
+                and isinstance(value, str)
+                and clip_value.fullmatch(_strip_continuations(value.strip(), token, clips))
             ):
                 continue
             base = safe_key = clean_text(key)
@@ -258,8 +296,9 @@ def _recover_transcript(error: ResponseValidationError) -> dict[str, JSONValue]:
             body = error.raw_response.json()
             if isinstance(body, dict) and "segments" in body:
                 transcript = TranscriptionResponse.model_validate({**body, "segments": None})
-                if transcript.text.strip():
-                    return _json_mapping(body)
+                response = _json_mapping(body)
+                if transcript.text.strip() or has_renderable_segments(response):
+                    return response
         except (ValueError, TypeError):
             pass
     raise error

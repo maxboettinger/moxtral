@@ -1224,7 +1224,7 @@ def test_speaker_warnings_preserve_paid_results(
     assert quiet.exit_code == 0 and quiet.stderr == ""
 
 
-@pytest.mark.parametrize("case", ["missing-start", "numeric-speaker"])
+@pytest.mark.parametrize("case", ["missing-start", "numeric-speaker", "segments-only"])
 def test_sdk_segment_failures_save_and_skip_the_private_paid_result(
     harness: Harness,
     tmp_path: Path,
@@ -1240,13 +1240,13 @@ def test_sdk_segment_failures_save_and_skip_the_private_paid_result(
         "text": "Hi",
         "speaker_id": "speaker_1",
     }
-    if case == "numeric-speaker":
+    if case != "missing-start":
         segment.update(start=1, speaker_id=17)
     payload = {
         "model": "voxtral-mini-transcribe-3",
         "usage": {},
         "language": None,
-        "text": "fallback",
+        "text": "" if case == "segments-only" else "fallback",
         "segments": [segment],
     }
     calls = 0
@@ -1272,6 +1272,7 @@ def test_sdk_segment_failures_save_and_skip_the_private_paid_result(
     assert result.exit_code == 0, result.stderr[:500]
     assert result.stderr.count("Warning:") == 1
     assert ("fallback" if case == "missing-start" else "]:** Hi") in result.stdout
+    assert next(harness.output_root.rglob("*.md")).read_text("utf-8") == result.stdout
     saved = next(harness.output_root.rglob("*.json")).read_text("utf-8")
     assert json.loads(saved)["response"] == {
         **payload,
