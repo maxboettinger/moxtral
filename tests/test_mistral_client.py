@@ -2,12 +2,15 @@ from __future__ import annotations
 
 import inspect
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
+from email import policy
+from email.parser import BytesParser
 from io import BufferedReader
 from pathlib import Path
 from types import TracebackType
 from typing import Self, cast
+from urllib.parse import parse_qs
 
 import httpx
 import pytest
@@ -25,6 +28,7 @@ from moxtral.models import (
     SourceKind,
     TranscriptionRequest,
     ocr_request_factory,
+    transcription_request_factory,
 )
 
 
@@ -608,17 +612,75 @@ def test_retry_config_budget_is_finite_for_huge_retry_counts() -> None:
 def _wire_gateway(
     payload: dict[str, object],
     bodies: list[dict[str, object]],
+    *,
+    decode_body: Callable[[httpx.Request], dict[str, object]] | None = None,
 ) -> MistralGateway:
     """Build a gateway on the real SDK client whose HTTP requests never leave the process."""
 
     def handle(http_request: httpx.Request) -> httpx.Response:
-        bodies.append(json.loads(http_request.content))
+        body = (
+            json.loads(http_request.content) if decode_body is None else decode_body(http_request)
+        )
+        bodies.append(body)
         return httpx.Response(200, json=payload)
 
     def factory(*, api_key: str) -> object:
         return Mistral(api_key=api_key, client=httpx.Client(transport=httpx.MockTransport(handle)))
 
     return MistralGateway("contract-test-only", client_factory=factory)
+
+
+def _decode_transcription_http_body(request: httpx.Request) -> dict[str, object]:
+    content_type = request.headers["content-type"]
+    media_type, _, _ = content_type.partition(";")
+    if media_type == "application/x-www-form-urlencoded":
+        entries = parse_qs(request.content.decode("ascii"))["context_bias"]
+    else:
+        assert media_type == "multipart/form-data"
+        message = BytesParser(policy=policy.default).parsebytes(
+            f"Content-Type: {content_type}\r\n\r\n".encode("ascii") + request.content
+        )
+        entries = [
+            part.get_content()
+            for part in message.iter_parts()
+            if part.get_param("name", header="content-disposition") == "context_bias"
+        ]
+    return {"media_type": media_type, "context_bias": entries}
+
+
+@pytest.mark.parametrize("count", [101, 1000])
+@pytest.mark.parametrize(
+    ("source_kind", "media_type"),
+    [
+        (SourceKind.FILE, "multipart/form-data"),
+        (SourceKind.URL, "application/x-www-form-urlencoded"),
+    ],
+)
+def test_voxtral_3_sends_all_context_bias_entries_in_order(
+    tmp_path: Path, count: int, source_kind: SourceKind, media_type: str
+) -> None:
+    if source_kind is SourceKind.FILE:
+        audio = tmp_path / "call.mp3"
+        audio.write_bytes(b"audio")
+        source = local_source(audio)
+    else:
+        source = url_source("https://example.test/call.mp3", filename="call.mp3")
+    entries = tuple(f"Entry {index}, with punctuation." for index in range(count))
+    payload: dict[str, object] = {
+        "model": "voxtral-mini-transcribe-3",
+        "text": "Transcribed text.",
+        "usage": {},
+        "language": "en",
+    }
+    bodies: list[dict[str, object]] = []
+    gateway = _wire_gateway(payload, bodies, decode_body=_decode_transcription_http_body)
+    request = transcription_request_factory(
+        model="voxtral-mini-transcribe-3", context_bias=entries, retries=0
+    )(source)
+
+    gateway.transcribe(request)
+
+    assert bodies == [{"media_type": media_type, "context_bias": list(entries)}]
 
 
 def _wire_payload(pages: Sequence[object]) -> dict[str, object]:

@@ -22,8 +22,9 @@ from conftest import (
 
 from moxtral.cli.main import cli
 from moxtral.config import ConfigStore
+from moxtral.dedupe import request_fingerprint
 from moxtral.errors import ConfigError
-from moxtral.models import JSONValue, TranscriptionRequest
+from moxtral.models import JSONValue, TranscriptionRequest, transcription_request_metadata
 
 
 @pytest.fixture
@@ -261,20 +262,155 @@ def test_invalid_options_fail_without_gateway_call(
     assert harness.api_keys == []
 
 
-def test_more_than_100_context_bias_values_fail_without_gateway(
+@pytest.mark.parametrize("mode", [(), ("--dry-run",)])
+def test_more_than_100_context_bias_values_fail_on_voxtral_2(
     harness: Harness,
     tmp_path: Path,
+    mode: tuple[str, ...],
 ) -> None:
     source = make_audio(tmp_path)
     arguments = tuple(
         argument for number in range(101) for argument in ("--context-bias", f"term-{number}")
     )
 
-    result = harness.invoke(str(source), *arguments)
+    result = harness.invoke(
+        str(source), "--model", "voxtral-mini-latest", "--json", *arguments, *mode
+    )
 
     assert result.exit_code == 2
+    assert result.stdout == ""
     assert "at most 100" in result.stderr
+    assert "Voxtral 2" in result.stderr
     assert harness.gateway.requests == []
+    assert harness.api_keys == []
+
+
+def test_context_bias_help_describes_entries() -> None:
+    result = CliRunner().invoke(cli, ["transcribe", "--help"])
+
+    assert result.exit_code == 0
+    help_text = " ".join(result.stdout.split())
+    assert "--context-bias-file FILE" in help_text
+    assert "one entry per line" in help_text
+    assert "terms or sentences" in help_text
+    assert "repeatable" in help_text
+    assert "Voxtral 2 takes at most 100" in help_text
+
+
+def test_context_bias_file_follows_flags_and_matches_the_same_entries_as_flags(
+    harness: Harness, tmp_path: Path
+) -> None:
+    source = make_audio(tmp_path)
+    context_file = tmp_path / "context.txt"
+    sentence = "The call covers orders, delivery, and returns."
+    entries = ("first", sentence, "# include this", "North\u2028South\u0085East", "last")
+    context_file.write_bytes(
+        f"\ufeff  {sentence} \r\n\t \r\n# include this\rNorth\u2028South\u0085East\nlast".encode()
+    )
+    arguments = (str(source), "--json", "--no-save")
+    flag_arguments = tuple(value for entry in entries for value in ("--context-bias", entry))
+
+    mixed = harness.invoke(
+        *arguments, "--context-bias-file", str(context_file), "--context-bias", entries[0]
+    )
+    flags = harness.invoke(*arguments, *flag_arguments)
+
+    assert mixed.exit_code == flags.exit_code == 0, (mixed.output, flags.output)
+    mixed_request, flags_request = harness.gateway.requests
+    assert isinstance(mixed_request, TranscriptionRequest)
+    assert isinstance(flags_request, TranscriptionRequest)
+    assert mixed_request.context_bias == entries
+    assert mixed_request == flags_request
+    mixed_metadata = transcription_request_metadata(mixed_request)
+    flags_metadata = transcription_request_metadata(flags_request)
+    assert mixed_metadata["context_bias"] == list(entries)
+    assert mixed_metadata == flags_metadata
+    assert request_fingerprint(mixed_metadata) == request_fingerprint(flags_metadata)
+
+
+@pytest.mark.parametrize("file_entries", [99, 100])
+def test_voxtral_2_counts_flags_and_file_together(
+    harness: Harness, tmp_path: Path, file_entries: int
+) -> None:
+    source = make_audio(tmp_path)
+    context_file = tmp_path / "context.txt"
+    context_file.write_text("\n".join(f"term-{index}" for index in range(file_entries)), "utf-8")
+
+    result = harness.invoke(
+        str(source),
+        "--model",
+        "voxtral-mini-transcribe-26-02",
+        "--json",
+        "--no-save",
+        "--context-bias",
+        "first",
+        "--context-bias-file",
+        str(context_file),
+    )
+
+    if file_entries == 99:
+        assert result.exit_code == 0, result.output
+        (request,) = harness.gateway.requests
+        assert isinstance(request, TranscriptionRequest)
+        assert len(request.context_bias) == 100
+    else:
+        assert result.exit_code == 2, result.output
+        assert result.stdout == ""
+        assert "at most 100" in result.stderr
+        assert "Voxtral 2" in result.stderr
+        assert harness.gateway.requests == []
+        assert harness.api_keys == []
+
+
+@pytest.mark.parametrize("mode", [(), ("--dry-run",)])
+@pytest.mark.parametrize("config_state", ["missing", "broken"])
+@pytest.mark.parametrize(
+    ("file_state", "message"),
+    [
+        ("missing", "could not read"),
+        ("unreadable", "could not read"),
+        ("invalid-utf8", "UTF-8"),
+        ("no-entries", "at least one entry"),
+    ],
+)
+def test_invalid_context_bias_file_is_a_usage_error_before_batch_setup(
+    harness: Harness,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: tuple[str, ...],
+    config_state: str,
+    file_state: str,
+    message: str,
+) -> None:
+    import moxtral.cli.transcribe as transcribe_cli
+
+    def unexpected_call(*args: object) -> None:
+        pytest.fail("The command started source handling or key resolution.")
+
+    monkeypatch.setattr(transcribe_cli, "resolve_source", unexpected_call)
+    monkeypatch.setattr(ConfigStore, "resolve_api_key", unexpected_call)
+    if config_state == "broken":
+        harness.config_path.write_text("api_key = [", "utf-8")
+    else:
+        harness.config_path.unlink()
+    context_file = tmp_path / "context.txt"
+    if file_state == "unreadable":
+        context_file.mkdir()
+    elif file_state == "invalid-utf8":
+        context_file.write_bytes(b"private-file-content\n\xff")
+    elif file_state == "no-entries":
+        context_file.write_bytes(b"\xef\xbb\xbf\r\n \t\r")
+
+    result = harness.invoke(
+        "missing.mp3", "--context-bias-file", str(context_file), "--json", *mode
+    )
+
+    assert result.exit_code == 2, result.output
+    assert result.stdout == ""
+    assert result.stderr.count("--context-bias-file") == 1
+    assert message in result.stderr
+    assert "private-file-content" not in result.stderr
+    assert "Could not parse configuration" not in result.stderr
     assert harness.api_keys == []
 
 

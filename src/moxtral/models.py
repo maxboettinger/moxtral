@@ -32,6 +32,7 @@ ModelFamily: TypeAlias = Literal["v2", "v3", "unknown"]
 _V2_PREFIXES = (
     "voxtral-mini-latest",
     "voxtral-mini-2602",
+    "voxtral-mini-transcribe-26-02",
     "voxtral-mini-2507",
     "voxtral-mini-transcribe-2507",
     "voxtral-small-latest",
@@ -293,8 +294,9 @@ def transcription_request_factory(
         raise InputError("--language must not be blank.")
     if temperature is not None and not math.isfinite(temperature):
         raise InputError("--temperature must be finite.")
-    if len(context_bias) > 100:
-        raise InputError("--context-bias accepts at most 100 values.")
+    family = model_family(model)
+    if family == "v2" and len(context_bias) > 100:
+        raise InputError("--context-bias accepts at most 100 entries on Voxtral 2 models.")
     if any(not value.strip() for value in context_bias):
         raise InputError("--context-bias values must not be blank.")
     _validate_retries(retries)
@@ -308,7 +310,6 @@ def transcription_request_factory(
             seen_timestamps.add(timestamp)
             unique_timestamps.append(timestamp)
 
-    family = model_family(model)
     if family == "v2" and language is not None and unique_timestamps:
         raise InputError("--language cannot be combined with --timestamps on Voxtral 2 models.")
     if family == "v3":

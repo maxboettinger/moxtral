@@ -439,21 +439,38 @@ def test_temperature_has_no_undocumented_range(source: InputSource) -> None:
     assert request.temperature == -100.5
 
 
-def test_context_bias_accepts_at_most_100_values(source: InputSource) -> None:
+@pytest.mark.parametrize(
+    "model",
+    ["voxtral-mini-latest", "voxtral-mini-2602", "voxtral-mini-transcribe-26-02"],
+)
+def test_voxtral_2_context_bias_accepts_at_most_100_values(source: InputSource, model: str) -> None:
     accepted = tuple(f"value-{index}" for index in range(100))
     assert (
         transcription_request_factory(
-            model="audio",
+            model=model,
             context_bias=accepted,
         )(source).context_bias
         == accepted
     )
 
-    with pytest.raises(InputError, match="--context-bias"):
+    with pytest.raises(InputError, match=r"--context-bias.*100.*Voxtral 2"):
         transcription_request_factory(
-            model="audio",
+            model=model,
             context_bias=(*accepted, "one-too-many"),
         )
+
+
+@pytest.mark.parametrize(
+    "model", ["voxtral-mini-transcribe-3", "voxtral-small-transcribe-3", "custom-voxtral"]
+)
+def test_other_models_accept_101_context_bias_values(source: InputSource, model: str) -> None:
+    entries = tuple(f"value-{index}" for index in range(101))
+
+    request = transcription_request_factory(model=model, context_bias=entries)(source)
+
+    assert request.context_bias == entries
+    with pytest.raises(InputError, match=r"--context-bias.*must not be blank"):
+        transcription_request_factory(model=model, context_bias=(*entries, " "))
 
 
 def test_context_bias_rejects_blank_values() -> None:

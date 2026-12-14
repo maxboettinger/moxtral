@@ -67,7 +67,8 @@ every named file stay redacted). `--version` goes before it.
 
 `transcribe` options: `--diarize`, `--timestamps segment|word` (repeatable),
 `--language CODE`, `--temperature FLOAT`, `--context-bias TEXT` (repeatable),
-`--model` (default `voxtral-mini-transcribe-3`).
+`--context-bias-file FILE` (one entry per line), `--model` (default `voxtral-mini-transcribe-3`).
+Context bias entries can be terms or sentences, and Voxtral 2 models take at most 100.
 Voxtral 3 models (default) allow `--language` with `--timestamps segment`, reject
 `--timestamps word`, and turn on `segment` when `--diarize` is set. Voxtral 2
 models (`voxtral-mini-latest`, `voxtral-mini-2602`) reject `--language` with

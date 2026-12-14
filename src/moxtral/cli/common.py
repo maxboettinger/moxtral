@@ -11,11 +11,22 @@ import click
 from moxtral.config import ConfigStore
 from moxtral.console import sanitize_terminal_text
 from moxtral.errors import (
+    InputError,
     format_debug_exception,
     redact,
     translate_exception,
 )
 from moxtral.models import ApiResult, InputSource, JSONMapping, JSONValue
+
+
+def read_option_file(option: str, path: Path) -> str:
+    """Read a UTF-8 option file, accepting an optional byte order mark."""
+    try:
+        return path.read_bytes().decode("utf-8-sig")
+    except OSError as error:
+        raise InputError(f"{option} could not read the file.") from error
+    except UnicodeDecodeError as error:
+        raise InputError(f"{option} requires a UTF-8 file.") from error
 
 
 def positive_days(
