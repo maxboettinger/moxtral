@@ -283,3 +283,40 @@ def test_long_text_is_cleaned(kind: str) -> None:
         clip = clip.replace("/", r"\/")
     noise = {"fields": ', "Sa": 1', "backslashes": "\\", "quotes": ',"'}.get(kind, "x") * 200_000
     assert echoes.clean_text(f'{noise} {{"Sam": "{clip}"}} then.') == f"{noise} [REDACTED] then."
+
+
+@pytest.mark.parametrize("layers", [0, 1, 2])
+@pytest.mark.parametrize("fold", ["\n", "\r\n  ", " "], ids=["lf", "crlf", "sp"])
+def test_matching_word_in_a_known_pair_is_private(fold: str, layers: int) -> None:
+    word = "Thisdiagnose"  # Twelve matching symbols that also read as a word.
+    clip = _RAMP[:76] + word + _RAMP[88:]
+    echoes = ReferenceEchoes({"Sam": clip, "Alice": _FIRST})
+    value = clip[:76] + fold + word + ": see diagnostic"
+    for refs in ({"Sam": value}, {"Alice": _FIRST[:76], "Sam": value}):
+        text = _nest(json.dumps(refs), layers)
+        assert echoes.clean_text(text) == _nest('[REDACTED]: see diagnostic"}', layers)
+    # Standalone text keeps a word before prose until more data confirms it.
+    assert echoes.clean_text(value) == "[REDACTED]" + fold + word + ": see diagnostic"
+
+
+@pytest.mark.parametrize("layers", [0, 1, 2])
+@pytest.mark.parametrize("marker", ["[...]", "[…]", "[ … ]"], ids=["dots", "char", "spaced"])
+def test_bracketed_ellipsis_ends_a_known_pair(marker: str, layers: int) -> None:
+    text = _nest(f'{{"Alice": "{_FIRST[:76]}", "Sam": {marker}}}', layers)
+    assert _echoes().clean_text(text) == "[REDACTED] " + _nest(f"{marker}}}", layers)
+
+
+def test_equals_sign_after_a_cut_clip_stays() -> None:
+    echoes = _echoes()
+    for after in (" = the answer.", "= the answer.", "\n= the answer."):
+        assert echoes.clean_text(_FIRST[:80] + after) == "[REDACTED]" + after
+        pair = json.dumps({"Sam": _SECOND[:80] + after})
+        assert echoes.clean_text(pair) == "[REDACTED]" + json.dumps(after)[1:] + "}"
+    # Padding that the clip expects goes with it, also on its own line.
+    padded = ReferenceEchoes({"Sam": _RAMP, "Ann": base64.b64encode(wav_bytes(24_001)).decode()})
+    for clip in padded.clips.values():
+        data = clip.rstrip("=")
+        wrapped = data + "\n" + "\n".join(clip[len(data) :])
+        assert padded.clean_text(f"{wrapped} = the answer.") == "[REDACTED] = the answer."
+        short = f"{data[:76]}...{data[-40:]}\n{clip[len(data) :]}"
+        assert padded.clean_text(f"{short} = the answer.") == "[REDACTED] = the answer."

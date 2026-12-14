@@ -115,15 +115,23 @@ def _data(raw: str) -> str:
 def _chunks(text: str, pos: int) -> Iterator[tuple[str, int]]:
     while chunk := _DATA.match(text, _skip_space(text, pos)):
         pos = chunk.end()
-        block = _data(chunk[0])
-        while not block.endswith("==") and (padding := _PADDING.match(text, pos)):
-            pos = padding.end()
-            block += "="
-        yield block, pos
+        yield _data(chunk[0]), pos
+
+
+def _padding_end(text: str, pos: int, count: int) -> int:
+    """Take the padding a matched clip expects here, also on a later line, and no more."""
+    for _ in range(count):
+        if not (padding := _PADDING.match(text, pos)):
+            break
+        pos = padding.end()
+    return pos
 
 
 def _suffix_matches(tail: str, endings: Iterable[tuple[str, int]]) -> bytearray:
-    """Mark prefix lengths of tail that end a clip. KMP keeps repetitive PCM linear."""
+    """Mark prefix lengths of tail that end a clip with one more than the clip's padding.
+
+    KMP keeps repetitive PCM linear.
+    """
     prefix: array[int] = array("I", [0])
 
     def advance(matched: int, char: str) -> int:
@@ -139,7 +147,7 @@ def _suffix_matches(tail: str, endings: Iterable[tuple[str, int]]) -> bytearray:
         for char in clip[max(0, size - len(tail)) : size]:
             matched = advance(matched, char)
         while matched >= _EVIDENCE:
-            matches[matched] = 1
+            matches[matched] = max(matches[matched], 1 + len(clip) - size)
             matched = prefix[matched - 1]
     return matches
 
@@ -151,25 +159,23 @@ def _suffix_end(text: str, pos: int, clips: Iterable[str]) -> int:
     data = bytearray()
     last = 0
     for block, end in _chunks(text, pos):
-        if len(data) + len(block) > limit + 2:
+        if len(data) + len(block) > limit:
             break
-        data.extend(block.rstrip("=").encode("ascii"))
+        data.extend(block.encode("ascii"))
         last = end
-        if block.endswith("="):
-            break
     if len(data) < _EVIDENCE:
         return 0
     tail = data.decode("ascii")
-    if any(clip.endswith(tail, 0, size) for clip, size in endings):
-        return last
+    if padding := [len(clip) - size for clip, size in endings if clip.endswith(tail, 0, size)]:
+        return _padding_end(text, last, max(padding))
 
     # Prose can look like more base64. Only accept matches at a fold boundary.
     matches = _suffix_matches(tail, endings)
     size = best = 0
     for block, end in _chunks(text, pos):
-        size += len(block.rstrip("="))
+        size += len(block)
         if matches[size]:
-            best = end
+            best = _padding_end(text, end, matches[size] - 1)
         if end == last:
             break
     return best
@@ -217,13 +223,16 @@ class ReferenceEchoes:
     def is_entry(self, value: str, *, transcript: bool) -> bool:
         """A transcript field can share a name with a reference and still contain speech."""
         value = value.strip()
-        end, size = self._clip_end(value, 0)
+        end, size = self._clip_end(value, 0, pair=not transcript)
         if transcript:
             return size >= _HEADER and value[end:] in ("", "...", "…")
         return size >= _EVIDENCE
 
-    def _clip_end(self, text: str, pos: int) -> tuple[int, int]:
-        """Follow a clip from its first byte across folds. Return its end and symbol count."""
+    def _clip_end(self, text: str, pos: int, *, pair: bool = False) -> tuple[int, int]:
+        """Follow a clip from its first byte across folds. Return its end and symbol count.
+
+        In a known pair any matching fold of four symbols is data. Other text can hold speech.
+        """
         clips = list(self.clips.values())
         end, size, offset = pos, 0, 0
         if uri := _AUDIO_URI.match(text, _skip_space(text, pos)):
@@ -239,10 +248,18 @@ class ReferenceEchoes:
             end, size = pos, offset
             pos = next_pos
             offset += len(block)
-            complete = any(clip[offset : offset + 1] in ("", "=") for clip in clips)
+            padding = [
+                len(clip) - offset for clip in clips if clip[offset : offset + 1] in ("", "=")
+            ]
+            complete = bool(padding)
+            if complete:
+                pos = _padding_end(text, pos, max(padding))
             # Defer a short word before prose until another matching fold confirms it.
             word = len(block) < _EVIDENCE or (
-                len(block) < _HEADER and block.isalpha() and (block.islower() or block.istitle())
+                not pair
+                and len(block) < _HEADER
+                and block.isalpha()
+                and (block.islower() or block.istitle())
             )
             if complete or not size or not word or not _SPEECH.match(text, pos):
                 end, size = pos, offset
@@ -276,14 +293,14 @@ class ReferenceEchoes:
             if not cut or _NON_STRING.match(text, value):
                 return None
             # An array belongs to another field unless it is a cut marker such as
-            # [truncated] or [12 more bytes]. A quoted marker is still a JSON string.
+            # [truncated], [...] or [12 more bytes]. A quoted marker is still a JSON string.
             if quote == "[":
                 first, _ = _char(text, _skip_space(text, start), depth)
-                if first in {'"', "{", "[", "]"} or not _ELISION.match(text, value):
+                if first in {'"', "{", "[", "]"} or not _ELISION.match(text, start):
                     return None
             partial = self._cut_end(text, value, "")
             return partial if partial and partial[0] > value else (colon.end(), False)
-        end, size = self._clip_end(text, start)
+        end, size = self._clip_end(text, start, pair=True)
         if size < _EVIDENCE and not cut:
             return None
         tail, offsets = _decode(text, end, depth + 1, _TAIL_LIMIT)

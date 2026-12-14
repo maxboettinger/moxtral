@@ -1694,3 +1694,22 @@ def test_interrupt_during_a_reference_call_propagates(
     assert diagnostics() == ""
     logging.getLogger("moxtral-test").warning("logging works again")
     assert "logging works again" in diagnostics()
+
+
+def test_matching_word_in_an_echoed_pair_is_private(tmp_path: Path) -> None:
+    word = "Thisdiagnose"  # Twelve clip symbols that also read as a word.
+    silence = wav_bytes(fill=3)
+    wav = silence[:57] + base64.b64decode(word) + silence[66:]
+    references = (SpeakerReference("PrivateAlias", wav), _REFERENCES[0])
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        (part,) = _multipart_parts(request, "speaker_references")
+        clip = json.loads(cast(bytes, part.get_payload(decode=True)))["PrivateAlias"]
+        assert clip[76:88] == word
+        echo = {"PrivateAlias": f"{clip[:76]}\n{word}: see diagnostic"}
+        extra = [echo, json.dumps(echo), json.dumps(json.dumps(echo))]
+        return httpx2.Response(200, json=_speaker_payload(extra=extra))
+
+    result = _transport_gateway(handle).transcribe(_speaker_request(tmp_path, references))
+    cut = '[REDACTED]: see diagnostic"}'
+    assert result == _speaker_payload(extra=[{}, cut, json.dumps(cut)[1:]])
