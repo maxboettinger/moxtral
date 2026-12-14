@@ -26,6 +26,8 @@ from moxtral.models import (
     Operation,
     SavedResult,
     SourceKind,
+    SpeakerReference,
+    TranscriptionRequest,
     ocr_request_factory,
     ocr_request_metadata,
     transcription_request_factory,
@@ -205,6 +207,56 @@ def test_fingerprint_canonicalization_is_frozen() -> None:
     fingerprint = request_fingerprint({"model": "mistral-ocr-latest", "pages": None})
 
     assert fingerprint == "db2ef5ae92fdc3ebb908db68e2906daf0ddf9515c6ee18fb51618b6cce08106a"
+
+
+# Computed outside moxtral from the canonical JSON of the legacy metadata keys.
+_LEGACY_TRANSCRIPTION_FINGERPRINT = (
+    "93d9fbb8f53706b8c447ead9b7bb35c018f9767a895ad18a065a4b0a3e0dad4e"
+)
+_SPEAKER_TRANSCRIPTION_FINGERPRINT = (
+    "d8b672dccde03bdb08e20a5c2ed29fd8de426ad7384ed4dbd5ba16354ca0dabc"
+)
+
+
+def _diarized_request(*references: SpeakerReference) -> TranscriptionRequest:
+    source = InputSource(kind=SourceKind.FILE, value="a.mp3", filename="a.mp3", path=Path("a.mp3"))
+    return transcription_request_factory(
+        model="voxtral-mini-transcribe-3", diarize=True, speaker_references=references
+    )(source)
+
+
+def test_requests_without_references_keep_their_fingerprint() -> None:
+    metadata = transcription_request_metadata(_diarized_request())
+
+    assert request_fingerprint(metadata) == _LEGACY_TRANSCRIPTION_FINGERPRINT
+
+
+def test_the_speaker_digest_has_a_pinned_fingerprint() -> None:
+    request = _diarized_request(
+        SpeakerReference("Zoë", b"zoe-clip"), SpeakerReference("Alice", b"alice-clip")
+    )
+
+    fingerprint = request_fingerprint(transcription_request_metadata(request))
+
+    assert fingerprint == _SPEAKER_TRANSCRIPTION_FINGERPRINT
+
+
+def test_fingerprint_follows_samples_names_and_association_but_not_order() -> None:
+    alice = SpeakerReference("Alice", b"alice-clip")
+    zoe = SpeakerReference("Zoë", b"zoe-clip")
+
+    def fingerprint(*references: SpeakerReference) -> str:
+        return request_fingerprint(transcription_request_metadata(_diarized_request(*references)))
+
+    base = fingerprint(alice, zoe)
+    assert fingerprint(zoe, alice) == base
+    assert fingerprint(SpeakerReference("Alice", b"alice-clip!"), zoe) != base
+    assert (
+        fingerprint(SpeakerReference("Zoë", b"alice-clip"), SpeakerReference("Alice", b"zoe-clip"))
+        != base
+    )
+    assert fingerprint(SpeakerReference("Alicia", b"alice-clip"), zoe) != base
+    assert fingerprint(alice) != base
 
 
 # --- DedupeIndex.lookup / record ---------------------------------------------

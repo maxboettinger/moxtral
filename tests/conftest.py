@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import json
+import struct
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal, cast
+from typing import Any, Literal, cast
 
 import pytest
 from click.testing import CliRunner, Result
@@ -207,4 +208,53 @@ def make_pdf(tmp_path: Path, name: str = "sample.pdf") -> Path:
 def make_audio(tmp_path: Path, name: str = "sample.mp3") -> Path:
     path = tmp_path / name
     path.write_bytes(b"ID3\x04\x00\x00" + name.encode())
+    return path
+
+
+def wav_chunk(chunk_id: bytes, body: bytes) -> bytes:
+    """One RIFF chunk, padded to an even length."""
+    pad = b"\x00" if len(body) % 2 else b""
+    return chunk_id + struct.pack("<I", len(body)) + body + pad
+
+
+def wav_bytes(
+    frames: int = 24_000,
+    *,
+    rate: int = 8_000,
+    channels: int = 1,
+    width: int = 2,
+    fill: int = 0,
+    tag: int = 1,
+    bits: int | None = None,
+    before: tuple[bytes, ...] = (),
+    after: tuple[bytes, ...] = (),
+    data_size: int | None = None,
+    trim: int = 0,
+) -> bytes:
+    """Build a synthetic WAV. The defaults give 3 seconds of PCM silence.
+
+    `before` and `after` are ready-made chunks around the data chunk, `data_size` overrides
+    the size the data chunk header claims and `trim` cuts bytes off the end of the file.
+    """
+    pcm = bytes([fill]) * (frames * channels * width)
+    declared_bits = width * 8 if bits is None else bits
+    fmt = struct.pack(
+        "<HHIIHH",
+        tag,
+        channels,
+        rate,
+        (rate * channels * width) & 0xFFFFFFFF,
+        (channels * width) & 0xFFFF,
+        declared_bits,
+    )
+    size = len(pcm) if data_size is None else data_size
+    data = b"data" + struct.pack("<I", size) + pcm + (b"\x00" if len(pcm) % 2 else b"")
+    body = b"WAVE" + wav_chunk(b"fmt ", fmt) + b"".join(before) + data + b"".join(after)
+    wav = b"RIFF" + struct.pack("<I", len(body)) + body
+    return wav[: len(wav) - trim] if trim else wav
+
+
+def make_wav(tmp_path: Path, name: str = "ref.wav", **options: Any) -> Path:
+    path = tmp_path / name
+    path.write_bytes(wav_bytes(**options))
     return path

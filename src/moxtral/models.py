@@ -5,7 +5,7 @@ import json
 import math
 import re
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
@@ -47,6 +47,18 @@ _V3_PREFIXES = (
     "voxtral-mini-transcribe-latest",
     "voxtral-small-transcribe-latest",
     "voxtral-mini-transcribe-realtime-3",
+)
+
+
+# Recorded-audio speaker references are documented for these six ids only. The match is exact,
+# unlike the family prefixes above, so a dated or suffixed id never qualifies.
+SPEAKER_REFERENCE_MODELS = (
+    "voxtral-mini-transcribe-3",
+    "voxtral-mini-transcribe-3-0",
+    "voxtral-mini-transcribe-latest",
+    "voxtral-small-transcribe-3",
+    "voxtral-small-transcribe-3-0",
+    "voxtral-small-transcribe-latest",
 )
 
 
@@ -113,6 +125,17 @@ class OcrRequest:
 
 
 @dataclass(frozen=True, slots=True)
+class SpeakerReference:
+    """A validated name and the clean WAV clip of that speaker.
+
+    Both fields stay out of repr, so no log line, traceback or test failure can print them.
+    """
+
+    name: str = field(repr=False)
+    wav: bytes = field(repr=False)
+
+
+@dataclass(frozen=True, slots=True)
 class TranscriptionRequest:
     source: InputSource
     model: str
@@ -123,6 +146,7 @@ class TranscriptionRequest:
     timestamps: tuple[TimestampGranularity, ...] = ()
     retries: int = DEFAULT_RETRIES
     timeout_ms: int = 300_000
+    speaker_references: tuple[SpeakerReference, ...] = ()
 
 
 def utc_now() -> datetime:
@@ -183,11 +207,26 @@ def ocr_request_metadata(request: OcrRequest) -> dict[str, JSONValue]:
     return metadata
 
 
+def speaker_references_digest(references: tuple[SpeakerReference, ...]) -> str:
+    """Return the SHA-256 hex digest of the names mapped to the digests of their clips.
+
+    The map is ASCII JSON with sorted keys and compact separators, so flag order, file names
+    and WAV tags do not matter. Neither a name nor a clip appears in the metadata itself.
+    """
+    clips = {reference.name: hashlib.sha256(reference.wav).hexdigest() for reference in references}
+    canonical = json.dumps(clips, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("ascii")).hexdigest()
+
+
 def transcription_request_metadata(
     request: TranscriptionRequest,
 ) -> dict[str, JSONValue]:
-    """Build the JSON-safe request metadata echoed into result envelopes."""
-    return {
+    """Build the JSON-safe request metadata echoed into result envelopes.
+
+    The speaker digest appears only when references are used, so that requests without them
+    keep their fingerprint.
+    """
+    metadata: dict[str, JSONValue] = {
         "model": request.model,
         "language": request.language,
         "temperature": request.temperature,
@@ -197,6 +236,11 @@ def transcription_request_metadata(
         "retries": request.retries,
         "timeout_ms": request.timeout_ms,
     }
+    if request.speaker_references:
+        metadata["speaker_references_sha256"] = speaker_references_digest(
+            request.speaker_references
+        )
+    return metadata
 
 
 def _validate_model(model: str) -> None:
@@ -383,9 +427,19 @@ def transcription_request_factory(
     timestamps: tuple[TimestampGranularity, ...] = (),
     retries: int = DEFAULT_RETRIES,
     timeout_seconds: float = 300,
+    speaker_references: tuple[SpeakerReference, ...] = (),
 ) -> Callable[[InputSource], TranscriptionRequest]:
     """Validate the transcription options once and return a builder that adds the source."""
     _validate_model(model)
+    if speaker_references:
+        if model not in SPEAKER_REFERENCE_MODELS:
+            raise InputError(
+                "--speaker requires --model to be one of: " + ", ".join(SPEAKER_REFERENCE_MODELS)
+            )
+        if len({reference.name for reference in speaker_references}) != len(speaker_references):
+            raise InputError("--speaker names must be unique.")
+        # Named speakers need diarized segments, as an explicit --diarize does.
+        diarize = True
 
     if language is not None and not language.strip():
         raise InputError("--language must not be blank.")
@@ -427,6 +481,7 @@ def transcription_request_factory(
             timestamps=tuple(unique_timestamps),
             retries=retries,
             timeout_ms=timeout_ms,
+            speaker_references=speaker_references,
         )
 
     return build

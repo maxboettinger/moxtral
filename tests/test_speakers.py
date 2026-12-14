@@ -1,0 +1,506 @@
+import io
+import os
+import struct
+import wave
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any, BinaryIO, Self
+from unittest.mock import patch
+
+import pytest
+from conftest import make_wav, wav_bytes, wav_chunk
+
+from moxtral.errors import InputError
+from moxtral.models import SpeakerReference
+from moxtral.speakers import read_speakers
+
+MAX_CLIP = 8 * 1024 * 1024
+
+
+def _fail(values: tuple[str, ...]) -> InputError:
+    with pytest.raises(InputError) as error:
+        read_speakers(values)
+    return error.value
+
+
+def _assert_safe(error: InputError, *private: str, position: int | None = None) -> None:
+    text = str(error)
+    assert text.startswith("--speaker")
+    if position is not None:
+        assert text.startswith(f"--speaker {position}: ")
+    for value in private:
+        assert not value or value not in text
+    assert "b'" not in text
+    assert "\\x" not in text
+    assert "Traceback" not in text
+    assert error.__cause__ is None
+    assert error.__suppress_context__ or error.__context__ is None
+
+
+def _parse_wav(data: bytes) -> tuple[tuple[int, int, int], bytes]:
+    with wave.open(io.BytesIO(data), "rb") as reader:
+        params = (reader.getnchannels(), reader.getsampwidth(), reader.getframerate())
+        return params, reader.readframes(reader.getnframes())
+
+
+# --- count and values ---------------------------------------------------------
+
+
+def test_no_references_read_nothing() -> None:
+    assert read_speakers(()) == ()
+
+
+@pytest.mark.parametrize("count", [1, 8])
+def test_one_to_eight_references_are_read_in_order(tmp_path: Path, count: int) -> None:
+    values = []
+    for number in range(count):
+        make_wav(tmp_path, f"{number}.wav", fill=number)
+        values.append(f"Name {number}={tmp_path / f'{number}.wav'}")
+
+    references = read_speakers(tuple(values))
+
+    assert [reference.name for reference in references] == [f"Name {n}" for n in range(count)]
+    assert all(isinstance(reference, SpeakerReference) for reference in references)
+
+
+def test_nine_references_are_rejected_before_any_file_is_touched() -> None:
+    values = tuple(f"N{number}=/missing/{number}.wav" for number in range(9))
+
+    error = _fail(values)
+
+    assert str(error) == "--speaker accepts at most 8 references."
+
+
+def test_names_are_validated_before_any_file_is_read(tmp_path: Path) -> None:
+    values = (f"A={tmp_path / 'one.wav'}", f"B={tmp_path / 'two.wav'}", "bad\nname=x.wav")
+
+    with patch.object(Path, "open", side_effect=AssertionError("file read")):
+        error = _fail(values)
+
+    _assert_safe(error, "bad", position=3)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param("=a.wav", id="noname"),
+        pytest.param("   =a.wav", id="blank"),
+        pytest.param("a.wav", id="noeq"),
+        pytest.param("Alice", id="noeq2"),
+        pytest.param("", id="empty"),
+        pytest.param("Alice=", id="nopath"),
+        pytest.param("Al\x00ice=a.wav", id="nul"),
+        pytest.param("Al\tice=a.wav", id="tab"),
+        pytest.param("Alice\n=a.wav", id="lf"),
+        pytest.param("Al\rice=a.wav", id="cr"),
+        pytest.param("Al\x1bice=a.wav", id="esc"),
+        pytest.param("Al\x7fice=a.wav", id="del"),
+        pytest.param("Al\x85ice=a.wav", id="nel"),
+        pytest.param("Al\u2028ice=a.wav", id="ls"),
+        pytest.param("Al\u2029ice=a.wav", id="ps"),
+        pytest.param("Al\udc80ice=a.wav", id="surr"),
+        pytest.param("speaker_0=a.wav", id="gen0"),
+        pytest.param("speaker_12=a.wav", id="gen12"),
+        pytest.param(" speaker_3 =a.wav", id="gen3"),
+    ],
+)
+def test_bad_names_fail_safely(value: str) -> None:
+    error = _fail(("Okay=ok.wav", value))
+
+    _assert_safe(error, value.partition("=")[0].strip(), position=2)
+
+
+def test_duplicate_names_are_rejected_by_position() -> None:
+    error = _fail(("Alice=a.wav", "Bob=b.wav", "Alice=c.wav"))
+
+    _assert_safe(error, "Alice", position=3)
+    assert "--speaker 1" in str(error)
+
+
+def test_names_are_trimmed_before_the_duplicate_check() -> None:
+    error = _fail(("Alice=a.wav", "  Alice  =b.wav"))
+
+    _assert_safe(error, "Alice", position=2)
+
+
+def test_names_compare_case_sensitively_and_keep_unicode(tmp_path: Path) -> None:
+    for name in ("a.wav", "b.wav", "c.wav"):
+        make_wav(tmp_path, name)
+
+    references = read_speakers(
+        (
+            f"Alice={tmp_path / 'a.wav'}",
+            f"alice={tmp_path / 'b.wav'}",
+            f"  Zoë 李 O'Brien  ={tmp_path / 'c.wav'}",
+        )
+    )
+
+    assert [reference.name for reference in references] == ["Alice", "alice", "Zoë 李 O'Brien"]
+
+
+@pytest.mark.parametrize("name", ["speaker_", "speaker_a", "Speaker_1", "my_speaker_1", "speaker1"])
+def test_names_that_only_resemble_generic_labels_are_kept(tmp_path: Path, name: str) -> None:
+    path = make_wav(tmp_path)
+
+    assert read_speakers((f"{name}={path}",))[0].name == name
+
+
+def test_the_name_ends_at_the_first_equals_sign(tmp_path: Path) -> None:
+    folder = tmp_path / "a=b"
+    folder.mkdir()
+    path = make_wav(folder, "c=d.wav")
+
+    references = read_speakers((f"Alice={path}",))
+
+    assert references[0].name == "Alice"
+
+
+def test_path_whitespace_is_preserved(tmp_path: Path) -> None:
+    folder = tmp_path / "my folder"
+    folder.mkdir()
+    path = make_wav(folder, "x y.wav")
+
+    assert read_speakers((f"A={path}",))[0].wav == wav_bytes()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows drops leading spaces in file names")
+def test_a_leading_space_in_the_file_name_is_not_trimmed(tmp_path: Path) -> None:
+    make_wav(tmp_path, " lead.wav")
+
+    assert read_speakers((f"A={tmp_path / ' lead.wav'}",))
+
+    error = _fail((f"A={tmp_path}{os.sep}lead.wav",))
+    assert "does not exist" in str(error)
+
+
+def test_a_leading_tilde_is_expanded(tmp_path: Path) -> None:
+    make_wav(tmp_path, "home.wav")
+
+    assert read_speakers(("A=~/home.wav",))[0].wav == wav_bytes()
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        pytest.param("http://example.test/a.wav", id="http"),
+        pytest.param("HTTPS://example.test/a.wav?sig=SECRET", id="https"),
+        pytest.param("ftp://example.test/a.wav", id="ftp"),
+        pytest.param("file:///tmp/a.wav", id="file"),
+        pytest.param("s3://bucket/a.wav", id="s3"),
+        pytest.param("data:audio/wav;base64,AAAA", id="data"),
+        pytest.param("http://[::1", id="bad"),
+    ],
+)
+def test_url_and_scheme_paths_are_rejected_without_echo(path: str) -> None:
+    error = _fail(("Okay=ok.wav", f"Alice={path}"))
+
+    _assert_safe(error, path, "SECRET", "example", "Alice", position=2)
+    assert "local" in str(error)
+
+
+@pytest.mark.parametrize("path", [r"Z:\nowhere\a.wav", "Z:/nowhere/a.wav"])
+def test_windows_drive_paths_count_as_local(path: str) -> None:
+    error = _fail((f"A={path}",))
+
+    assert str(error) == "--speaker 1: file does not exist."
+
+
+# --- file problems ------------------------------------------------------------
+
+
+def test_missing_file(tmp_path: Path) -> None:
+    error = _fail((f"Alice={tmp_path / 'nope.wav'}",))
+
+    _assert_safe(error, str(tmp_path), "nope", "Alice", position=1)
+    assert "does not exist" in str(error)
+
+
+def test_a_file_below_a_regular_file_does_not_exist(tmp_path: Path) -> None:
+    path = make_wav(tmp_path)
+
+    assert "does not exist" in str(_fail((f"A={path / 'inner.wav'}",)))
+
+
+def test_directory(tmp_path: Path) -> None:
+    error = _fail((f"Alice={tmp_path}",))
+
+    _assert_safe(error, str(tmp_path), position=1)
+    assert "regular file" in str(error)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
+def test_a_named_pipe_is_rejected_without_blocking(tmp_path: Path) -> None:
+    pipe = tmp_path / "pipe.wav"
+    os.mkfifo(pipe)
+
+    assert "regular file" in str(_fail((f"A={pipe}",)))
+
+
+def test_unreadable_file(tmp_path: Path) -> None:
+    path = make_wav(tmp_path)
+
+    with patch.object(Path, "open", side_effect=PermissionError("denied by policy")):
+        error = _fail((f"Alice={path}",))
+
+    _assert_safe(error, str(tmp_path), "denied", "ref.wav", position=1)
+    assert "could not be read" in str(error)
+
+
+def test_a_file_that_vanishes_after_the_stat_is_a_read_failure(tmp_path: Path) -> None:
+    path = make_wav(tmp_path)
+
+    with patch.object(Path, "open", side_effect=FileNotFoundError("gone")):
+        error = _fail((f"A={path}",))
+
+    _assert_safe(error, str(tmp_path), "gone", position=1)
+
+
+def test_oversized_file_is_rejected_from_its_size_alone(tmp_path: Path) -> None:
+    path = tmp_path / "big.wav"
+    with path.open("wb") as handle:
+        handle.truncate(MAX_CLIP + 1)
+
+    with patch.object(Path, "open", side_effect=AssertionError("read")):
+        error = _fail((f"A={path}",))
+
+    _assert_safe(error, str(tmp_path), position=1)
+    assert "8 MiB" in str(error)
+
+
+class _SpyHandle:
+    def __init__(self, handle: BinaryIO, reads: list[int]) -> None:
+        self._handle = handle
+        self._reads = reads
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self._handle.close()
+
+    def fileno(self) -> int:
+        return self._handle.fileno()
+
+    def read(self, size: int = -1) -> bytes:
+        self._reads.append(size)
+        return self._handle.read(size)
+
+
+def test_reads_are_bounded_at_the_limit_plus_one_byte(tmp_path: Path) -> None:
+    path = make_wav(tmp_path)
+    real_open = Path.open
+    reads: list[int] = []
+
+    def spy(self: Path, *args: Any, **kwargs: Any) -> _SpyHandle:
+        return _SpyHandle(real_open(self, *args, **kwargs), reads)
+
+    with patch.object(Path, "open", spy):
+        read_speakers((f"A={path}",))
+
+    assert reads == [MAX_CLIP + 1]
+
+
+def test_a_file_that_grows_past_the_limit_is_still_rejected(tmp_path: Path) -> None:
+    path = make_wav(tmp_path)
+    real_open = Path.open
+
+    class Grown(_SpyHandle):
+        def read(self, size: int = -1) -> bytes:
+            super().read(size)
+            return b"x" * size
+
+    def grown(self: Path, *args: Any, **kwargs: Any) -> Grown:
+        return Grown(real_open(self, *args, **kwargs), [])
+
+    with patch.object(Path, "open", grown):
+        error = _fail((f"A={path}",))
+
+    assert "8 MiB" in str(error)
+
+
+def test_the_limit_itself_is_not_a_size_error(tmp_path: Path) -> None:
+    path = tmp_path / "edge.wav"
+    path.write_bytes(b"x" * MAX_CLIP)
+
+    assert "not a WAV" in str(_fail((f"A={path}",)))
+
+
+# --- WAV content --------------------------------------------------------------
+
+
+def _bad(data: bytes, tmp_path: Path) -> InputError:
+    ok = make_wav(tmp_path, "ok.wav")
+    bad = tmp_path / "bad.wav"
+    bad.write_bytes(data)
+    return _fail((f"Okay={ok}", f"Alice={bad}"))
+
+
+def _riff(*chunks: bytes) -> bytes:
+    body = b"WAVE" + b"".join(chunks)
+    return b"RIFF" + len(body).to_bytes(4, "little") + body
+
+
+_FMT = wav_chunk(b"fmt ", struct.pack("<HHIIHH", 1, 1, 8_000, 16_000, 2, 16))
+
+_BAD: list[Any] = [
+    pytest.param(lambda: b"", "empty", id="empty"),
+    pytest.param(lambda: b"plain text, no audio", "not a WAV", id="text"),
+    pytest.param(lambda: b"ID3\x04\x00\x00" + bytes(200), "not a WAV", id="mp3"),
+    pytest.param(lambda: b"fLaC" + bytes(200), "not a WAV", id="flac"),
+    pytest.param(lambda: b"OggS" + bytes(200), "not a WAV", id="ogg"),
+    pytest.param(lambda: b"RIFF", "not a WAV", id="short"),
+    pytest.param(lambda: b"RIFF\x04\x00\x00\x00WAVE", "not a valid WAV", id="hdr"),
+    pytest.param(lambda: wav_bytes().replace(b"RIFF", b"RIFX", 1), "not a WAV", id="rifx"),
+    pytest.param(lambda: wav_bytes().replace(b"WAVE", b"AVI ", 1), "not a WAV", id="avi"),
+    pytest.param(lambda: _riff(wav_chunk(b"data", bytes(100))), "not a valid WAV", id="nofmt"),
+    pytest.param(lambda: _riff(_FMT), "not a valid WAV", id="nodata"),
+    pytest.param(
+        lambda: _riff(wav_chunk(b"data", bytes(100)), _FMT), "not a valid WAV", id="datafirst"
+    ),
+    pytest.param(
+        lambda: _riff(wav_chunk(b"fmt ", bytes(8)), wav_chunk(b"data", bytes(100))),
+        "not a valid WAV",
+        id="shortfmt",
+    ),
+    pytest.param(lambda: wav_bytes(tag=3, width=4), "uncompressed PCM", id="float"),
+    pytest.param(lambda: wav_bytes(tag=6, width=1), "uncompressed PCM", id="alaw"),
+    pytest.param(lambda: wav_bytes(tag=0x55), "uncompressed PCM", id="mpeg"),
+    pytest.param(lambda: wav_bytes(tag=0xFFFE), "uncompressed PCM", id="ext"),
+    pytest.param(lambda: wav_bytes(bits=12), "uncompressed PCM", id="bits12"),
+    pytest.param(lambda: wav_bytes(width=8, bits=64), "uncompressed PCM", id="bits64"),
+    pytest.param(lambda: wav_bytes(bits=0), "uncompressed PCM", id="bits0"),
+    pytest.param(lambda: wav_bytes(channels=0), "not a valid WAV", id="ch0"),
+    pytest.param(lambda: wav_bytes(rate=0), "not a valid WAV", id="rate0"),
+    pytest.param(lambda: wav_bytes(frames=0), "shorter than 3 seconds", id="nodur"),
+    pytest.param(lambda: wav_bytes(23_999), "shorter than 3 seconds", id="s3m1"),
+    pytest.param(lambda: wav_bytes(120_001), "longer than 15 seconds", id="s15p1"),
+    pytest.param(lambda: wav_bytes(24_002, rate=8_001), "shorter than 3 seconds", id="r8001"),
+    pytest.param(lambda: wav_bytes(trim=20_000), "truncated", id="cut"),
+    pytest.param(lambda: wav_bytes(trim=2), "truncated", id="cut1"),
+    pytest.param(lambda: wav_bytes(data_size=24_001 * 2), "truncated", id="claim1"),
+    pytest.param(lambda: wav_bytes(trim=48_004), "not a valid WAV", id="nohdr"),
+    pytest.param(lambda: wav_bytes(data_size=0xFFFFFFFF), "longer than 15 seconds", id="huge"),
+    pytest.param(lambda: wav_bytes(100, data_size=48_000), "truncated", id="claim3"),
+    pytest.param(lambda: wav_bytes(frames=10, channels=0xFFFF, width=4), "shorter", id="wide"),
+]
+
+
+@pytest.mark.parametrize(("build", "message"), _BAD)
+def test_unusable_clips_fail_safely(
+    tmp_path: Path, build: Callable[[], bytes], message: str
+) -> None:
+    error = _bad(build(), tmp_path)
+
+    _assert_safe(error, str(tmp_path), "bad.wav", "Alice", "ok.wav", position=2)
+    assert message in str(error)
+
+
+@pytest.mark.parametrize(
+    ("frames", "rate", "channels", "width"),
+    [
+        pytest.param(24_000, 8_000, 1, 2, id="min"),
+        pytest.param(120_000, 8_000, 1, 2, id="max"),
+        pytest.param(132_300, 44_100, 2, 1, id="c44"),
+        pytest.param(661_500, 44_100, 1, 1, id="m44"),
+        pytest.param(24_001, 8_000, 1, 3, id="p1"),
+        pytest.param(119_999, 8_000, 1, 4, id="m1"),
+        pytest.param(33, 11, 1, 1, id="tiny"),
+        pytest.param(165, 11, 1, 1, id="tinymax"),
+    ],
+)
+def test_three_and_fifteen_seconds_are_inclusive(
+    tmp_path: Path, frames: int, rate: int, channels: int, width: int
+) -> None:
+    path = make_wav(tmp_path, frames=frames, rate=rate, channels=channels, width=width, fill=7)
+
+    reference = read_speakers((f"A={path}",))[0]
+
+    params, pcm = _parse_wav(reference.wav)
+    assert params == (channels, width, rate)
+    assert pcm == bytes([7]) * (frames * channels * width)
+
+
+@pytest.mark.parametrize(
+    ("frames", "rate", "message"),
+    [
+        pytest.param(131_999, 44_100, "shorter", id="lo"),
+        pytest.param(661_501, 44_100, "longer", id="hi"),
+        pytest.param(32, 11, "shorter", id="tlo"),
+        pytest.param(166, 11, "longer", id="thi"),
+    ],
+)
+def test_one_frame_outside_each_boundary_is_rejected(
+    tmp_path: Path, frames: int, rate: int, message: str
+) -> None:
+    path = make_wav(tmp_path, frames=frames, rate=rate, width=1)
+
+    assert message in str(_fail((f"A={path}",)))
+
+
+def test_the_clip_is_rebuilt_without_extra_chunks(tmp_path: Path) -> None:
+    clean = wav_bytes(fill=5)
+    noisy = wav_bytes(
+        fill=5,
+        before=(wav_chunk(b"LIST", b"INFOISFT" + b"tagged"), wav_chunk(b"junk", b"odd")),
+        after=(wav_chunk(b"id3 ", b"title"), b"\xff\xfe\xfd"),
+    )
+    (tmp_path / "clean.wav").write_bytes(clean)
+    (tmp_path / "noisy.wav").write_bytes(noisy)
+
+    one = read_speakers((f"A={tmp_path / 'clean.wav'}",))[0].wav
+    two = read_speakers((f"A={tmp_path / 'noisy.wav'}",))[0].wav
+
+    assert one == two
+    assert len(one) == 44 + 24_000 * 2
+    assert one[:4] == b"RIFF"
+    assert one[8:16] == b"WAVEfmt "
+    assert one[36:40] == b"data"
+    assert b"LIST" not in one
+    assert b"tagged" not in one
+    assert _parse_wav(one) == ((1, 2, 8_000), bytes([5]) * 48_000)
+
+
+def test_the_clip_does_not_depend_on_the_file_name_or_tags(tmp_path: Path) -> None:
+    make_wav(tmp_path, "first.wav", fill=1, before=(wav_chunk(b"LIST", b"INFOone!"),))
+    make_wav(tmp_path, "renamed.wav", fill=1, before=(wav_chunk(b"LIST", b"INFOtwo!"),))
+
+    first = read_speakers((f"A={tmp_path / 'first.wav'}",))
+    renamed = read_speakers((f"A={tmp_path / 'renamed.wav'}",))
+
+    assert first == renamed
+
+
+def test_a_partial_trailing_frame_is_dropped(tmp_path: Path) -> None:
+    data = wav_bytes(fill=2)
+    # Grow the data chunk by one byte: the stray byte is half a 16-bit frame.
+    path = tmp_path / "odd.wav"
+    path.write_bytes(data[:40] + (48_001).to_bytes(4, "little") + data[44:] + b"\x02\x00")
+
+    reference = read_speakers((f"A={path}",))[0]
+
+    assert reference.wav == wav_bytes(fill=2)
+
+
+def test_references_hide_the_name_and_the_clip_from_every_representation(
+    tmp_path: Path,
+) -> None:
+    reference = read_speakers((f"Zoë={make_wav(tmp_path)}",))[0]
+
+    for text in (repr(reference), str(reference), f"{reference!r}", repr((reference,))):
+        assert "Zo" not in text
+        assert "RIFF" not in text
+        assert "\\x" not in text
+        assert "name" not in text
+        assert "wav" not in text
+
+
+def test_first_failure_wins_and_names_its_position(tmp_path: Path) -> None:
+    good = make_wav(tmp_path, "good.wav")
+    bad = tmp_path / "bad.wav"
+    bad.write_bytes(b"nope")
+    worse = tmp_path / "worse.wav"
+    worse.write_bytes(b"")
+
+    error = _fail((f"A={good}", f"B={bad}", f"C={worse}"))
+
+    _assert_safe(error, position=2)
