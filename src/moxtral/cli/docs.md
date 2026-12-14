@@ -42,9 +42,8 @@ terminal controls from every Click usage error, and maps Ctrl-C to exit 130
 `config` subcommand and `agent`, carry `global_options`, so `--config` and
 `--debug` work before or after the subcommand. Each option replaces the object on
 the context and its parents; the last `--config` wins and `--debug` stays on.
-`--config` does not check readability, so `ConfigStore` reports an unreadable
-file as a setup error (exit 3); a directory as the last value of a `--config`
-list stays a usage error (exit 2), and an earlier, replaced value is not checked.
+`--config` checks nothing, so `ConfigStore` reports an unreadable file or a
+directory as a setup error (exit 3), and `config path` prints the path anyway.
 The default config path follows `MOXTRAL_HOME`.
 
 `ocr.py` and `transcribe.py` are near-mirrors. Each declares its

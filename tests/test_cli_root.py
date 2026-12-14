@@ -179,16 +179,17 @@ def test_usage_errors_never_print_a_known_key(
     assert key not in result.stderr
 
 
-def test_root_option_error_never_prints_a_known_key(
+def test_a_directory_as_config_never_prints_a_known_key(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("MISTRAL_API_KEY", "known-secret")
     directory = tmp_path / "known-secret"
     directory.mkdir()
 
-    result = CliRunner().invoke(cli, ["--config", str(directory), "config", "path"])
+    result = CliRunner().invoke(cli, ["--config", str(directory), "config", "show"])
 
-    assert result.exit_code == 2
+    assert result.exit_code == 3
+    assert "[REDACTED]" in result.stderr
     assert "known-secret" not in result.stderr
 
 
@@ -465,31 +466,77 @@ def test_an_unreadable_config_is_a_setup_error_and_a_dry_run_ignores_it(
     assert show.exit_code == 3, show.output
 
 
-def test_a_directory_as_config_is_a_usage_error(tmp_path: Path) -> None:
-    result = CliRunner().invoke(cli, ["config", "show", "--config", str(tmp_path)])
-
-    assert result.exit_code == 2
-
-
-def test_a_directory_as_the_effective_root_config_is_a_usage_error(tmp_path: Path) -> None:
-    config_path = tmp_path / "config.toml"
-    ConfigStore(config_path).set("api-key", "sk-fake")
-
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["config", "show"],
+        ["config", "set", "api-key", "--stdin"],
+        ["config", "unset", "api-key"],
+    ],
+)
+def test_a_directory_as_config_is_a_setup_error(tmp_path: Path, arguments: list[str]) -> None:
     result = CliRunner().invoke(
-        cli, ["--config", str(config_path), "--config", str(tmp_path), "config", "path"]
+        cli, [*arguments, "--config", str(tmp_path)], input="sk-fake-from-stdin\n"
     )
 
-    assert result.exit_code == 2
-    assert f"Invalid value for '--config': File {str(tmp_path)!r} is a directory." in result.stderr
+    assert result.exit_code == 3, result.output
+    assert "configuration" in result.stderr
+    assert "Traceback" not in result.stderr
+    assert not isinstance(result.exception, OSError)
+
+
+def test_a_directory_as_config_fails_ocr_and_a_dry_run_ignores_it(tmp_path: Path) -> None:
+    source = make_pdf(tmp_path)
+    directory = tmp_path / "config-directory"
+    directory.mkdir()
+    environment = {"MISTRAL_API_KEY": ""}
+    runner = CliRunner(env=environment)
+
+    run = runner.invoke(cli, ["ocr", "--config", str(directory), "--json", str(source)])
+    dry_run = runner.invoke(cli, ["ocr", "--config", str(directory), "--dry-run", str(source)])
+
+    assert run.exit_code == 3, run.output
+    assert json.loads(run.stdout.splitlines()[0])["error"]["code"] == "config_error"
+    assert dry_run.exit_code == 0, dry_run.output
+
+
+def test_config_path_prints_a_directory_and_exits_0(tmp_path: Path) -> None:
+    result = CliRunner().invoke(cli, ["--config", str(tmp_path), "config", "path"])
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout == f"{tmp_path}\n"
+
+
+def test_a_directory_as_config_still_redacts_the_keys_of_the_other_files(
+    tmp_path: Path,
+) -> None:
+    other = tmp_path / "other.toml"
+    ConfigStore(other).set("api-key", "sk-other-secret")
+    directory = tmp_path / "sk-other-secret-dir"
+    directory.mkdir()
+
+    result = CliRunner().invoke(
+        cli, ["--config", str(other), "--config", str(directory), "config", "show"]
+    )
+
+    assert result.exit_code == 3, result.output
+    assert "sk-other-secret" not in result.output
 
 
 @pytest.mark.parametrize("command", [["config", "path"], ["ocr", "--dry-run"]])
-def test_a_replaced_directory_config_is_not_checked(tmp_path: Path, command: list[str]) -> None:
+@pytest.mark.parametrize("nested", [False, True], ids=["same-level", "root-then-command"])
+def test_a_replaced_directory_config_is_not_checked(
+    tmp_path: Path, command: list[str], nested: bool
+) -> None:
     config_path = tmp_path / "config.toml"
     ConfigStore(config_path).set("api-key", "sk-fake")
     source = make_pdf(tmp_path)
-    given = ["--config", str(tmp_path), "--config", str(config_path)]
-    arguments = [*command[:1], *given, *command[1:]]
+    if nested:
+        arguments = ["--config", str(tmp_path), command[0], "--config", str(config_path)]
+        arguments.extend(command[1:])
+    else:
+        given = ["--config", str(tmp_path), "--config", str(config_path)]
+        arguments = [command[0], *given, *command[1:]]
     if command[0] == "ocr":
         arguments.append(str(source))
 

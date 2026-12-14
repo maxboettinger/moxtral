@@ -25,6 +25,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Breaking**: Ctrl-C exits 130 in every command, not 1.
 - **Breaking**: `config set`, `config show`, and `config unset` exit 3, not 1,
   on a broken config file. `config path` only prints the path and exits 0.
+- **Breaking**: a directory as `--config` is a configuration error like any other
+  unusable config file: `config set|show|unset`, `ocr`, and `transcribe` exit 3,
+  a dry run ignores it, and `config path` prints it and exits 0. It used to fail
+  with exit 2 as a usage error.
 - **Breaking**: `config set api-key` without `--stdin` fails with exit 2 when
   stdin is not a terminal. It used to read the key from the pipe. Add `--stdin`.
 - Import the Mistral SDK only when creating a gateway, cutting CLI startup time
@@ -49,8 +53,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Add `saved` to the `skipped` record, shaped as in an `ok` record. Both paths
   are `null` without `--output-dir`.
 - Accept `--debug` and `--config` before or after the subcommand. Given more
-  than once, the last `--config` wins, only that value has to be a file, and the
-  keys of every named file stay redacted.
+  than once, the last `--config` wins, and the keys of every named file stay
+  redacted.
 - Add `MOXTRAL_HOME`. When set and not blank, it replaces `~/.moxtral` for the
   config file, results, and index. `--config` still overrides the config path
   alone. Directories that moxtral creates get mode `0700`, and an existing

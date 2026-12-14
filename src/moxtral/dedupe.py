@@ -105,18 +105,15 @@ def _artifact_path(value: object) -> Path | None:
     return Path(value)
 
 
-def _path_exists(
-    path: Path | None, on_inaccessible: Callable[[Path, OSError], None] | None
-) -> bool:
+def _file_state(path: Path | None) -> bool | PermissionError:
+    """Return whether `path` exists, or the PermissionError that hides the answer."""
     if path is None:
         return False
     try:
         # Not Path.exists(), which hides a PermissionError on some Python versions.
         path.stat()
     except PermissionError as error:
-        if on_inaccessible is not None:
-            on_inaccessible(path, error)
-        return False
+        return error
     except (OSError, ValueError):
         return False
     return True
@@ -234,7 +231,8 @@ class DedupeIndex:
 
         The last entry that `accept` approves is the one returned. A rejected entry leaves
         the older ones in play. An entry whose required file cannot be checked for lack of
-        permission counts as missing, and `on_inaccessible` learns of it.
+        permission counts as missing, and `on_inaccessible` learns of it, unless another required
+        file is missing or was never saved.
         """
         try:
             # An invalid byte must spoil only its own line. Reading bytes is slower.
@@ -263,9 +261,24 @@ class DedupeIndex:
                     continue
                 if best is not None and candidate.saved_at <= best.saved_at:
                     continue
-                if require_markdown and not _path_exists(candidate.markdown, on_inaccessible):
-                    continue
-                if require_json and not _path_exists(candidate.json, on_inaccessible):
+                required = [
+                    path
+                    for needed, path in (
+                        (require_markdown, candidate.markdown),
+                        (require_json, candidate.json),
+                    )
+                    if needed
+                ]
+                states = [_file_state(path) for path in required]
+                if not all(state is True for state in states):
+                    # Report a denied file only if every other required file is there.
+                    # A file that is missing or never saved makes the entry unusable anyway.
+                    if on_inaccessible is not None and all(
+                        state is True or isinstance(state, PermissionError) for state in states
+                    ):
+                        for path, state in zip(required, states, strict=True):
+                            if isinstance(state, PermissionError) and path is not None:
+                                on_inaccessible(path, state)
                     continue
                 if accept(candidate):
                     best = candidate

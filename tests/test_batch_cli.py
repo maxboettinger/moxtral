@@ -1057,8 +1057,8 @@ def test_ctrl_c_while_stdout_is_full_exits_at_once_and_writes_nothing_more(
     records = [json.loads(line) for line in lines]
     assert records
     assert {record["status"] for record in records} == {"dry_run"}
-    assert b"summary" not in rest
-    assert not rest.endswith(b"}")
+    # Every source is the same file, so the next line equals the first one.
+    assert (lines[0] + b"\n").startswith(rest)
 
 
 def test_quiet_interrupt_still_emits_the_records_but_no_summary_line(
@@ -1193,6 +1193,30 @@ def test_output_dir_with_a_saved_folder_without_search_permission_fails_the_sour
     assert "--force" in cast(str, error["message"])
     assert records[1:] == [_summary(failed=1)]
     assert len(harness.gateway.requests) == 1
+
+
+@pytest.mark.skipif(
+    os.name != "posix" or os.geteuid() == 0, reason="POSIX permissions, which root ignores"
+)
+def test_an_entry_that_never_had_a_required_file_is_not_blamed_on_permissions(
+    harness: Harness, make_source: SourceFactory, saved_dir: Path, tmp_path: Path
+) -> None:
+    source = make_source("sample")
+    harness.invoke(str(source), "--format", "md")
+    saved_dir.chmod(0o600)
+    output_dir = tmp_path / "custom-output"
+    try:
+        result = harness.invoke(
+            str(source), "--format", "both", "--output-dir", str(output_dir), "--json"
+        )
+    finally:
+        saved_dir.chmod(0o700)
+
+    assert result.exit_code == 0, result.stderr
+    records = parse_ndjson(result.stdout)
+    assert [record["status"] for record in records] == ["ok", "summary"]
+    assert len(harness.gateway.requests) == 2
+    assert {path.suffix for path in output_dir.iterdir()} == {".md", ".json"}
 
 
 def _file_instead_of_folder(path: Path) -> None:
