@@ -526,6 +526,18 @@ _SUFFIX_NOTES = {
     "nest": r"[12 more\\u000abytes]",
     "dots": "[" + " " * 60 + "... ]",
     "dotlines": "[\n...\n]",
+    "ellipsis": r"[ \u2026 ]",
+}
+# The same notes with Unicode-escaped brackets, as one or two JSON layers spell them.
+_BRACKET_CODES = [
+    {ord(c): s + code for c, code in zip("[]()", ("u005b", "u005D", "u0028", "u0029"), strict=True)}
+    for s in ("\\", "\\\\")
+]
+_SUFFIX_NOTES |= {
+    f"{name}-u{layer}": note.translate(codes)
+    for name, note in _SUFFIX_NOTES.items()
+    for layer, codes in enumerate(_BRACKET_CODES, 1)
+    if any(char in note for char in "[]()")
 }
 
 

@@ -55,14 +55,18 @@ _HEADER = 16  # RIFF, size and WAVE
 _EVIDENCE = 4
 # Up to eight marks around a cut note, each with any whitespace after it. A line may wrap
 # between the words of a note, but a comma or a quote does not join them: [12,"bytes"].
-_MARKS = rf"{_SPACE}(?:[^\w\s]{_SPACE}){{0,8}}"
+# A mark may be Unicode escaped, as in \u005b12 more bytes\u005d.
+_MARK = rf"(?:{_ESCAPE}u00(?i:2[1-9a-f]|3[a-f]|40|5[b-e]|60|7[b-e])|[^\w\s])"
+_MARKS = rf"{_SPACE}(?:{_MARK}{_SPACE}){{0,8}}"
 _NOTE = (
     rf"{_MARKS}(?:truncated|snip(?:ped)?|omitted|elided"
     rf"|\d+{_WHITE}++(?:more{_WHITE}++)?(?:chars?|characters|bytes))\b"
 )
 _DOTS = rf"\.{{2,}}|…|{_ESCAPE}u2026"
+_OPEN, _CLOSE = ("|".join(map(_symbol, brackets)) for brackets in ("[(<", "])>"))
 _ELISION = re.compile(
-    rf"{_SPACE}(?:(?:[\[(<]{_SPACE})?(?:{_DOTS})(?:{_SPACE}[\])>])?|{_NOTE}{_MARKS}){_SPACE}"
+    rf"{_SPACE}(?:(?:(?:{_OPEN}){_SPACE})?(?:{_DOTS})(?:{_SPACE}(?:{_CLOSE}))?|{_NOTE}{_MARKS})"
+    rf"{_SPACE}"
 )
 # A marker such as [...] or [truncated] that stands in for a whole value, matched decoded.
 _MARKER = re.compile(rf"\[{_SPACE}(?:{_DOTS}|{_NOTE}(?:[^\w\s\]]{_SPACE}){{0,8}}){_SPACE}\]")
