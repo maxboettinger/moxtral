@@ -166,7 +166,7 @@ def test_ocr_markdown_shows_annotations_around_the_page_they_belong_to() -> None
         "```json\n"
         "{\n"
         '  "invoice_number": "SAMPLE-1042",\n'
-        '  "total": 59.9,\n'
+        '  "total": 59.90,\n'
         '  "currency": "EUR",\n'
         '  "due_date": null\n'
         "}\n"
@@ -256,17 +256,62 @@ def test_annotations_without_content_leave_the_markdown_unchanged(annotation: JS
     [
         '{"total": 59.9',
         '{"total": NaN}',
-        '{"total": 1e400}',
-        '{"name": "\\ud800"}',
         "[" * 100_000,
         "plain words",
     ],
-    ids=["cut-off", "nan", "overflow", "surrogate", "nested", "words"],
+    ids=["cut-off", "nan", "nested", "words"],
 )
 def test_annotation_that_is_not_strict_json_is_fenced_as_plain_text(annotation: str) -> None:
     rendered = format_ocr_markdown(make_result(response={"document_annotation": annotation}))
 
     assert rendered.endswith(f"## Document annotation\n\n```\n{annotation}\n```\n")
+    rendered.encode("utf-8")
+
+
+def test_annotation_numbers_are_shown_exactly_as_the_api_wrote_them() -> None:
+    numbers = [
+        "59.90",
+        "9007199254740993.0",
+        "-0",
+        "-0.0",
+        "1E+2",
+        "1e400",
+        "0",
+        "7" * 5000,
+        "12345678901234567890",
+    ]
+    # Strings and keys that look like a number, a position or quoted JSON stay as they are.
+    texts = ["0", "1", "59.90", '\\"0\\": 1', "\\\\", "a 0 b"]
+    annotation = (
+        f'{{"0": [{", ".join(numbers)}], "dropped": 1, "dropped": 2.50, '
+        f'"texts": [{", ".join(chr(34) + text + chr(34) for text in texts)}], "last": 3.10}}'
+    )
+
+    rendered = format_ocr_markdown(make_result(response={"document_annotation": annotation}))
+
+    block = rendered.partition("```json\n")[2].removesuffix("\n```\n")
+    assert block.splitlines() == [
+        "{",
+        '  "0": [',
+        *(f"    {number}," for number in numbers[:-1]),
+        f"    {numbers[-1]}",
+        "  ],",
+        '  "dropped": 2.50,',
+        '  "texts": [',
+        *(f'    "{text}",' for text in texts[:-1]),
+        f'    "{texts[-1]}"',
+        "  ],",
+        '  "last": 3.10',
+        "}",
+    ]
+
+
+def test_half_a_surrogate_pair_in_an_annotation_stays_escaped() -> None:
+    annotation = '{"name": "\\ud800 \\ud83d\\ude00"}'
+
+    rendered = format_ocr_markdown(make_result(response={"document_annotation": annotation}))
+
+    assert rendered.endswith('```json\n{\n  "name": "\\ud800 \N{GRINNING FACE}"\n}\n```\n')
     rendered.encode("utf-8")
 
 

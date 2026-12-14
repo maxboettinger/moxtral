@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import json
 import math
 import os
+import re
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Protocol, cast
@@ -17,17 +19,27 @@ from moxtral.errors import (
     redact,
     translate_exception,
 )
-from moxtral.models import ApiResult, InputSource, JSONMapping, JSONValue
+from moxtral.models import ApiResult, InputSource, JSONMapping, JSONValue, parse_strict_json
+
+_JSON_STRING = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"')
+# The API returns these fields as JSON text, which can hide a key behind escapes.
+_JSON_TEXT_FIELDS = ("document_annotation", "image_annotation")
 
 
 def read_option_file(option: str, path: Path) -> str:
     """Read a UTF-8 option file, accepting an optional byte order mark."""
     try:
-        return path.read_bytes().decode("utf-8-sig")
+        content = path.read_bytes()
     except OSError as error:
         raise InputError(f"{option} could not read the file: {error_cause(error)}.") from error
+    try:
+        return content.decode("utf-8-sig")
     except UnicodeDecodeError as error:
-        raise InputError(f"{option} requires a UTF-8 file.") from error
+        # The error counts from behind the byte order mark.
+        offset = error.start + len(content) - len(error.object)
+        raise InputError(
+            f"{option} requires a UTF-8 file, but byte offset {offset} is invalid."
+        ) from error
 
 
 def positive_days(
@@ -121,6 +133,26 @@ def _redact_json_value(
     return value
 
 
+def _redact_json_text(text: str, secrets: tuple[str, ...]) -> str:
+    """Redact secrets in JSON text, also when they are written with JSON escapes.
+
+    Only the strings that contain a secret are encoded again. Text that is not strict
+    JSON gets the plain redaction alone.
+    """
+
+    def redact_string(match: re.Match[str]) -> str:
+        value = cast(str, json.loads(match[0]))
+        safe_value = redact(value, secrets)
+        return match[0] if safe_value == value else json.dumps(safe_value)
+
+    text = redact(text, secrets)
+    try:
+        parse_strict_json(text, parse_number=str)
+    except (ValueError, RecursionError):
+        return text
+    return _JSON_STRING.sub(redact_string, text)
+
+
 def redact_json_mapping(
     mapping: JSONMapping,
     secrets: tuple[str, ...],
@@ -134,7 +166,11 @@ def redact_json_mapping(
         while unique_key in redacted_mapping:
             unique_key = f"{safe_key}#{suffix}"
             suffix += 1
-        redacted_mapping[unique_key] = _redact_json_value(value, secrets)
+        redacted_mapping[unique_key] = (
+            _redact_json_text(value, secrets)
+            if key in _JSON_TEXT_FIELDS and isinstance(value, str)
+            else _redact_json_value(value, secrets)
+        )
     return redacted_mapping
 
 

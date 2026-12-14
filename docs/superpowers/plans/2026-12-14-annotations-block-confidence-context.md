@@ -82,8 +82,9 @@ Output:
   `### Image annotation: <id>` blocks at the end of the page that holds the image. Output without
   annotations stays byte-identical.
 - Text that is not valid JSON is fenced as plain text, so a paid result is never lost.
-- A null or invalid document annotation writes a warning to stderr that names `--force`. The source
-  still counts as succeeded and is indexed. `--quiet` hides the warning, as for the index warning.
+- A missing or invalid document or image annotation writes a warning to stderr that names `--force`.
+  The source still counts as succeeded and is indexed. `--quiet` hides the warning, as for the index
+  warning.
 
 ## 2. Block confidence
 
@@ -148,7 +149,7 @@ One worktree, one task at a time, because all tasks share `models.py`. One commi
   key lookup, also under `--dry-run`. Voxtral 3 and unknown models accept 101.
 - Fingerprints of requests without new options equal digests pinned from `e32103e`.
 - Each of the new options changes the fingerprint. Reformatted schema whitespace does not.
-- Schema and prompt text appear in no saved file, dry run, index entry or stderr line.
+- Schema and prompt text appear in no saved file, dry run, index entry or stderr line without `--debug`.
 - Markdown without annotations equals the current output.
 - Every command in the guide, README and help runs under `--dry-run`.
 - The full gate passes on mxn.

@@ -10,6 +10,8 @@ from typing import cast
 from moxtral.console import sanitize_terminal_text
 from moxtral.models import ApiResult, JSONMapping, JSONValue, parse_strict_json
 
+# A string is matched as a whole, so digits inside it are never taken for a number.
+_JSON_STRING_OR_INDEX = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"|[0-9]+')
 _TIMESTAMP_SEPARATOR = "\N{EN DASH}"
 
 RECORD_SCHEMA_VERSION = 2
@@ -84,15 +86,30 @@ def _page_number(page: Mapping[str, object], position: int) -> int:
 
 
 def _readable_annotation(annotation: object) -> str | None:
-    """Pretty-print the JSON text of an annotation, or return None if it is not strict JSON."""
+    """Pretty-print the JSON text of an annotation, or return None if it is not strict JSON.
+
+    Each number is serialized as its index in `numbers` and then replaced by its original
+    text, because a float would change it.
+    """
     if not isinstance(annotation, str):
         return None
+    numbers: list[str] = []
+
+    def index_of(number: str) -> int:
+        numbers.append(number)
+        return len(numbers) - 1
+
+    def original(match: re.Match[str]) -> str:
+        token = match[0]
+        return token if token.startswith('"') else numbers[int(token)]
+
     try:
-        document = serialize_json(parse_strict_json(annotation))
-        document.encode("utf-8")  # fails on half of a surrogate pair
+        document = serialize_json(parse_strict_json(annotation, index_of))
     except (ValueError, RecursionError):
         return None
-    return document
+    document = _JSON_STRING_OR_INDEX.sub(original, document)
+    # Half of a surrogate pair cannot be saved as UTF-8, so it stays a JSON escape.
+    return document.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
 def _annotation_section(heading: str, annotation: object) -> str | None:

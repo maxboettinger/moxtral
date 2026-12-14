@@ -1076,7 +1076,7 @@ def test_dry_run_reports_annotation_digests(harness: Harness, tmp_path: Path) ->
     ("content", "message"),
     [
         (None, "could not read the file: No such file or directory."),
-        (b"private-text \xff", "requires a UTF-8 file"),
+        (b"private-text \xff", "requires a UTF-8 file, but byte offset 13 is invalid."),
         (b'{"type": "object",\n"private-text"}', "not valid JSON (line 2, column 15)"),
         (b'{"type": "object", "private-text": NaN}', "NaN"),
         (b"[" * 100_000, "nested too deeply"),
@@ -1171,6 +1171,8 @@ _BOTH_WARNING = (
         (_annotated_response(document=None), ("document",), _DOCUMENT_WARNING),
         (_annotated_response(document=" "), ("document",), _DOCUMENT_WARNING),
         (_annotated_response(document='{"total": '), ("document",), _DOCUMENT_WARNING),
+        (_annotated_response(document='{"a": 1e400, "b": "\\ud800"}'), ("document",), None),
+        (_annotated_response(image="7" * 5000), ("image",), None),
         (_annotated_response(image=None), ("image",), _IMAGE_WARNING),
         (_annotated_response(image="NaN"), ("image",), _IMAGE_WARNING),
         (_annotated_response(document=None, image="x"), ("document", "image"), _BOTH_WARNING),
@@ -1311,3 +1313,37 @@ def test_api_key_in_an_annotation_is_redacted_everywhere(harness: Harness, tmp_p
     response = json.loads(saved[".json"])["response"]
     assert json.loads(response["document_annotation"]) == {"note": "key [REDACTED]"}
     assert result.stdout.count("[REDACTED]") == 2
+
+
+def test_api_key_with_json_escapes_in_an_annotation_is_redacted_everywhere(
+    harness: Harness, tmp_path: Path
+) -> None:
+    key = "config\\u002dsecret"
+    document = f'{{"{key}": [59.90, "a {key} b"],  "x": "{key}", "x": "\\u00e9"}}'
+    image = f'{{"total": {"7" * 5000}, "note": "{key}"}}'
+    assert "config-secret" not in document + image
+    harness.gateway.response = _annotated_response(document=document, image=image)
+    schema = _write_schema(tmp_path)
+
+    result = harness.invoke(
+        str(make_pdf(tmp_path)), "--json", "--document-schema", schema, "--image-schema", schema
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "Warning" not in result.stderr
+    saved = {
+        path.suffix: path.read_text("utf-8") for path in (harness.output_root / "ocr").iterdir()
+    }
+    envelope = json.loads(saved[".json"])
+    assert parse_ndjson(result.stdout)[0]["envelope"] == envelope
+    response = envelope["response"]
+    assert response["document_annotation"] == document.replace(key, "[REDACTED]")
+    images = response["pages"][0]["images"]
+    assert images[1]["image_annotation"] == image.replace(key, "[REDACTED]")
+    pages = cast("list[dict[str, list[JSONMapping]]]", ANNOTATED_OCR_RESPONSE["pages"])
+    assert images[0] == pages[0]["images"][0]
+    for text in (result.stdout, result.stderr, *saved.values()):
+        assert "config-secret" not in text
+        assert "u002d" not in text
+    assert '"[REDACTED]": [\n    59.90,\n    "a [REDACTED] b"\n  ]' in saved[".md"]
+    assert '"note": "[REDACTED]"' in saved[".md"]

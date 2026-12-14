@@ -619,6 +619,7 @@ def test_compact_schema_removes_whitespace_and_keeps_key_order_and_text() -> Non
         ('{"invoice": "private-text"}', '"type": "object" at the top level'),
         ('{"type": ["object", "null"]}', '"type": "object" at the top level'),
         ('{"type": "json_schema"}', "bare JSON Schema"),
+        ('{"type": "text", "json_schema": null}', "bare JSON Schema"),
         ('{"json_schema": {"name": "private-text", "schema": {}}}', "bare JSON Schema"),
     ],
 )
@@ -628,6 +629,12 @@ def test_compact_schema_names_the_option_and_never_the_content(text: str, messag
 
     assert str(raised.value).startswith("--image-schema ")
     assert "private-text" not in str(raised.value)
+
+
+def test_compact_schema_accepts_an_object_schema_with_a_json_schema_key() -> None:
+    schema = '{"type":"object","json_schema":{"name":"x"}}'
+
+    assert compact_schema("--document-schema", schema) == schema
 
 
 def test_document_prompt_is_kept_as_given_and_needs_a_schema(source: InputSource) -> None:

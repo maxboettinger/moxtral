@@ -249,9 +249,20 @@ def _reject_constant(name: str) -> None:
     raise ValueError(f"{name} is not strict JSON")
 
 
-def parse_strict_json(text: str) -> JSONValue:
-    """Decode JSON text and reject NaN and Infinity, which json.loads accepts."""
-    return cast(JSONValue, json.loads(text, parse_constant=_reject_constant))
+def parse_strict_json(
+    text: str, parse_number: Callable[[str], JSONScalar] | None = None
+) -> JSONValue:
+    """Decode JSON text and reject NaN and Infinity, which json.loads accepts.
+
+    `parse_number` gets the text of each number. Without it, a number too long for int fails.
+    """
+    value = json.loads(
+        text,
+        parse_constant=_reject_constant,
+        parse_float=parse_number,
+        parse_int=parse_number,
+    )
+    return cast(JSONValue, value)
 
 
 def compact_schema(option: str, text: str) -> str:
@@ -272,12 +283,12 @@ def compact_schema(option: str, text: str) -> str:
         ) from error
 
     if isinstance(schema, dict):
+        if schema.get("type") == "object":
+            return compact
         if schema.get("type") == "json_schema" or "json_schema" in schema:
             raise InputError(
                 f"{option} requires the bare JSON Schema, without the response_format wrapper."
             )
-        if schema.get("type") == "object":
-            return compact
     raise InputError(f'{option} requires a JSON Schema with "type": "object" at the top level.')
 
 

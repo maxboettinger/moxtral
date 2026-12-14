@@ -100,12 +100,12 @@ The results are JSON strings or `null`, so parse them with `fromjson`:
 - `envelope.response.document_annotation`
 - `envelope.response.pages[].images[].image_annotation`
 
-Markdown output shows them as fenced blocks and re-encodes numbers (`59.90`
-becomes `59.9`), so take exact text from the JSON. A missing or invalid
+Markdown output shows them as fenced blocks. A missing or invalid
 annotation writes a warning to stderr (not with `--quiet`). The source still
 counts as `ok` and, unless `--no-save`, is indexed, so use `--force` to request it
 again. The request metadata holds only SHA-256 digests of the schemas and the
-prompt. The extracted values are saved like any other result.
+prompt. With `--debug`, the API's reason for a rejected schema can quote the
+schema. The extracted values are saved like any other result.
 
 `--confidence block` needs OCR 4.1 and turns on `--include-blocks`. Each
 `envelope.response.pages[].blocks[].confidence_scores` has
