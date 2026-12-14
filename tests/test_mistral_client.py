@@ -1,9 +1,14 @@
 from __future__ import annotations
 
+import base64
 import inspect
 import json
-from collections.abc import Callable, Generator, Mapping, Sequence
+import logging
+import traceback
+import warnings
+from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
+from dataclasses import replace
 from email import policy
 from email.message import MIMEPart
 from email.parser import BytesParser
@@ -15,14 +20,21 @@ from urllib.parse import parse_qs
 
 import httpx2
 import pytest
-from conftest import ANNOTATED_OCR_RESPONSE
+from conftest import ANNOTATED_OCR_RESPONSE, make_audio, make_wav, wav_bytes
 from mistralai.client import Mistral
 from mistralai.client.errors import SDKError
 from mistralai.client.utils.retries import RetryConfig
 
-from moxtral.errors import ApiError, error_code, format_debug_exception, translate_exception
+from moxtral.errors import (
+    ApiError,
+    MoxtralError,
+    error_code,
+    format_debug_exception,
+    translate_exception,
+)
 from moxtral.mistral_client import (
     MistralGateway,
+    _DebugLogger,
     _retry_config,
 )
 from moxtral.models import (
@@ -30,10 +42,12 @@ from moxtral.models import (
     OcrRequest,
     OcrSourceKind,
     SourceKind,
+    SpeakerReference,
     TranscriptionRequest,
     ocr_request_factory,
     transcription_request_factory,
 )
+from moxtral.speakers import read_speakers
 
 
 class FakeResponse:
@@ -511,6 +525,7 @@ def test_installed_sdk_signatures_cover_adapter_contract() -> None:
         "context_bias",
         "timestamp_granularities",
         "timeout_ms",
+        "speaker_references",
     } <= transcription_parameters.keys()
 
 
@@ -619,10 +634,12 @@ def _transport_gateway(
     """Run the real SDK offline. The caller owns an injected HTTP client."""
 
     @contextmanager
-    def factory(*, api_key: str) -> Generator[Mistral, None, None]:
+    def factory(
+        *, api_key: str, debug_logger: _DebugLogger | None = None
+    ) -> Generator[Mistral, None, None]:
         with (
             httpx2.Client(transport=httpx2.MockTransport(handle)) as http_client,
-            Mistral(api_key=api_key, client=http_client) as client,
+            Mistral(api_key=api_key, client=http_client, debug_logger=debug_logger) as client,
         ):
             yield client
 
@@ -950,3 +967,337 @@ def test_annotations_survive_the_sdk_response_mapping_as_raw_json_text() -> None
     result = gateway.ocr(_wire_request(document_schema=_CHART_SCHEMA, image_schema=_CHART_SCHEMA))
 
     assert result == ANNOTATED_OCR_RESPONSE
+
+
+_ALICE_WAV = wav_bytes(fill=1)
+_SAM_WAV = wav_bytes(fill=2)
+_ALICE_CLIP = base64.b64encode(_ALICE_WAV).decode("ascii")
+_SAM_CLIP = base64.b64encode(_SAM_WAV).decode("ascii")
+_REFERENCES = (SpeakerReference("Alice", _ALICE_WAV), SpeakerReference("Sam Lee", _SAM_WAV))
+# Stands for anything the SDK or the server may quote. A clip is too long for some messages.
+_PRIVATE = "private-detail"
+
+
+def _segment(speaker_id: str, start: float) -> dict[str, object]:
+    return {
+        "type": "transcription_segment",
+        "text": f"Hello from {speaker_id}.",
+        "start": start,
+        "end": start + 1.5,
+        "speaker_id": speaker_id,
+    }
+
+
+def _speaker_payload(**extra: object) -> dict[str, object]:
+    return {
+        "model": "voxtral-mini-transcribe-3",
+        "text": "Hello.",
+        "usage": {},
+        "language": None,
+        "segments": [
+            _segment("Alice", 0.0),
+            _segment("Sam Lee", 1.0),
+            _segment("speaker_3", 2.0),
+        ],
+        **extra,
+    }
+
+
+def _speaker_request(
+    tmp_path: Path,
+    references: tuple[SpeakerReference, ...] = _REFERENCES,
+    retries: int = 0,
+    language: str | None = None,
+) -> TranscriptionRequest:
+    build = transcription_request_factory(
+        model="voxtral-mini-transcribe-3",
+        diarize=True,
+        retries=retries,
+        speaker_references=references,
+    )
+    return replace(build(local_source(make_audio(tmp_path, "call.mp3"))), language=language)
+
+
+def test_named_speakers_reach_the_wire_as_one_json_part(tmp_path: Path) -> None:
+    requests: list[httpx2.Request] = []
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        return httpx2.Response(200, json=_speaker_payload())
+
+    result = _transport_gateway(handle).transcribe(_speaker_request(tmp_path))
+
+    (request,) = requests
+    (part,) = _multipart_parts(request, "speaker_references")
+    assert part.get_content_type() == "application/json"
+    assert part.get_filename() is None
+    sent = json.loads(cast(bytes, part.get_payload(decode=True)))
+    assert sent == {"Alice": _ALICE_CLIP, "Sam Lee": _SAM_CLIP}
+    (audio,) = _multipart_parts(request, "file")
+    assert audio.get_filename() == "call.mp3"
+    assert audio.get_payload(decode=True) == (tmp_path / "call.mp3").read_bytes()
+    for name, value in (("diarize", "true"), ("timestamp_granularities", "segment")):
+        (option,) = _multipart_parts(request, name)
+        assert option.get_content().strip() == value
+    # The names of the recognized speakers belong to the transcript.
+    assert result == _speaker_payload()
+
+
+def test_calls_without_references_omit_the_field(tmp_path: Path) -> None:
+    requests: list[httpx2.Request] = []
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        return httpx2.Response(200, json=_speaker_payload(speaker_references={"kept": "as is"}))
+
+    result = _transport_gateway(handle).transcribe(_speaker_request(tmp_path, ()))
+
+    (request,) = requests
+    assert b"speaker_references" not in request.content
+    assert result == _speaker_payload(speaker_references={"kept": "as is"})
+
+
+def test_retries_send_the_clips_read_before_the_file_changed(tmp_path: Path) -> None:
+    clip = make_wav(tmp_path, fill=1)
+    references = read_speakers((f"Alice={clip}",))
+    bodies: list[object] = []
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        (part,) = _multipart_parts(request, "speaker_references")
+        (audio,) = _multipart_parts(request, "file")
+        bodies.append((part.get_payload(decode=True), audio.get_payload(decode=True)))
+        if len(bodies) == 1:
+            make_wav(tmp_path, fill=9)
+            return httpx2.Response(503, headers={"Retry-After-Ms": "0"})
+        return httpx2.Response(200, json=_speaker_payload())
+
+    _transport_gateway(handle).transcribe(_speaker_request(tmp_path, references, retries=1))
+
+    encoded = base64.b64encode(references[0].wav).decode("ascii")
+    expected = json.dumps({"Alice": encoded}, separators=(",", ":")).encode("ascii")
+    assert bodies == [(expected, (tmp_path / "call.mp3").read_bytes())] * 2
+
+
+@pytest.fixture
+def diagnostics(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> Iterator[Callable[[], str]]:
+    """Turn on every diagnostic of the SDK and return a reader for all that was written."""
+    monkeypatch.setenv("MISTRAL_DEBUG", "1")
+    caplog.set_level(logging.DEBUG)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        yield lambda: caplog.text + "".join(str(warning.message) for warning in caught)
+
+
+def _assert_private(text: str) -> None:
+    for private in (_PRIVATE, _ALICE_CLIP[:64], _SAM_CLIP[:64], "speaker_references", "Sam Lee"):
+        assert private not in text
+
+
+def _refuse(status: int) -> Callable[[httpx2.Request], httpx2.Response]:
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        body = request.content + _PRIVATE.encode()
+        return httpx2.Response(status, content=body, headers={"x-echo": _PRIVATE})
+
+    return handle
+
+
+def _disconnect(failure: type[Exception]) -> Callable[[httpx2.Request], httpx2.Response]:
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        try:
+            raise ValueError(request.content, _PRIVATE)
+        except ValueError as cause:
+            raise failure(f"{_PRIVATE} {_ALICE_CLIP}") from cause
+
+    return handle
+
+
+def _malformed(request: httpx2.Request) -> httpx2.Response:
+    return httpx2.Response(200, json=_speaker_payload(text=[_PRIVATE, _ALICE_CLIP]))
+
+
+_TIMED_OUT = "The Mistral request timed out. Try again."
+_NO_CONNECTION = "Could not connect to Mistral. Check your network and try again."
+
+
+@pytest.mark.parametrize(
+    ("handle", "language", "code", "status", "message"),
+    [
+        (_refuse(401), None, "api_error", 401, "Authentication failed."),
+        (_refuse(413), None, "api_error", 413, "Mistral rejected the request (HTTP 413)."),
+        (_refuse(422), None, "api_error", 422, "Invalid API request."),
+        (_refuse(429), None, "api_error", 429, "Mistral rate limit reached."),
+        (_refuse(503), None, "api_error", 503, "Mistral server error (HTTP 503)."),
+        (_disconnect(httpx2.ReadTimeout), None, "api_error", None, _TIMED_OUT),
+        (_disconnect(httpx2.ConnectError), None, "api_error", None, _NO_CONNECTION),
+        (_disconnect(RuntimeError), None, "unexpected_error", None, "Unexpected failure."),
+        (_malformed, None, "api_error", 200, "The Mistral API request failed."),
+        (_malformed, [_PRIVATE], "unexpected_error", None, "Unexpected failure."),
+    ],
+    ids=["401", "413", "422", "429", "503", "read", "connect", "other", "response", "request"],
+)
+def test_reference_failures_hide_private_detail(
+    tmp_path: Path,
+    diagnostics: Callable[[], str],
+    handle: Callable[[httpx2.Request], httpx2.Response],
+    language: object,
+    code: str,
+    status: int | None,
+    message: str,
+) -> None:
+    # The SDK validates the request itself, so a wrong type fails before anything is sent.
+    request = _speaker_request(tmp_path, language=cast("str | None", language))
+
+    with pytest.raises(MoxtralError) as raised:
+        _transport_gateway(handle).transcribe(request)
+
+    error = raised.value
+    assert translate_exception(error) is error
+    assert error_code(error) == code
+    assert getattr(error, "status_code", None) == status
+    assert str(error).startswith(message)
+    assert "--debug" not in str(error)
+    assert error.__cause__ is None
+    assert error.__context__ is None
+    _assert_private(repr(error) + format_debug_exception(error) + diagnostics())
+
+
+@pytest.mark.parametrize(
+    "handle", [_refuse(422), _disconnect(RuntimeError), _malformed], ids=["422", "other", "200"]
+)
+def test_failures_without_references_keep_their_detail(
+    tmp_path: Path,
+    diagnostics: Callable[[], str],
+    handle: Callable[[httpx2.Request], httpx2.Response],
+) -> None:
+    with pytest.raises(Exception, match=_PRIVATE) as raised:
+        _transport_gateway(handle).transcribe(_speaker_request(tmp_path, ()))
+
+    assert not isinstance(raised.value, MoxtralError)
+    assert _PRIVATE in format_debug_exception(raised.value)
+    assert "Body: " in diagnostics()
+
+
+@pytest.mark.parametrize("stage", ["create", "enter", "dump", "shape", "exit"])
+def test_client_failures_with_references_are_private(tmp_path: Path, stage: str) -> None:
+    def fail_at(current: str) -> None:
+        if stage == current:
+            raise RuntimeError(_PRIVATE) from ValueError(_ALICE_CLIP)
+
+    class Response(FakeResponse):
+        def model_dump(self, **kwargs: object) -> object:
+            fail_at("dump")
+            return {1: _PRIVATE} if stage == "shape" else {"text": ""}
+
+    @contextmanager
+    def client() -> Generator[FakeClient, None, None]:
+        fail_at("enter")
+        fake = FakeClient(response_payload={})
+        fake.audio.transcriptions.response = Response({})
+        yield fake
+        fail_at("exit")
+
+    def factory(**kwargs: object) -> AbstractContextManager[FakeClient]:
+        fail_at("create")
+        return client()
+
+    with pytest.raises(MoxtralError) as raised:
+        MistralGateway("key", client_factory=factory).transcribe(_speaker_request(tmp_path))
+
+    error = raised.value
+    assert error_code(error) == "unexpected_error"
+    assert error.__cause__ is None
+    assert error.__context__ is None
+    _assert_private(str(error) + "".join(traceback.format_exception(error)))
+
+
+def test_successful_reference_call_logs_nothing(
+    tmp_path: Path, diagnostics: Callable[[], str]
+) -> None:
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        # The SDK logs the model and this header through a logger of its own.
+        return httpx2.Response(
+            200,
+            json=_speaker_payload(model=_PRIVATE),
+            headers={"x-model-deprecation-timestamp": _PRIVATE},
+        )
+
+    gateway = _transport_gateway(handle)
+    gateway.transcribe(_speaker_request(tmp_path))
+    assert diagnostics() == ""
+
+    # The same call without references logs as before, also after a private one.
+    gateway.transcribe(_speaker_request(tmp_path, ()))
+    assert f"The model {_PRIVATE} is deprecated" in diagnostics()
+    assert "Body: " in diagnostics()
+
+
+def test_default_client_gets_a_silent_logger_for_references(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MISTRAL_DEBUG", "1")
+    clients = [FakeClient(response_payload={"text": ""}) for _ in range(2)]
+    factory = FakeFactory(clients)
+    monkeypatch.setattr("moxtral.mistral_client.Mistral", factory)
+    gateway = MistralGateway("key")
+
+    gateway.transcribe(_speaker_request(tmp_path))
+    gateway.transcribe(_speaker_request(tmp_path, ()))
+
+    private, ordinary = factory.calls
+    logger = private.pop("debug_logger")
+    assert not isinstance(logger, logging.Logger)
+    assert cast(_DebugLogger, logger).debug("%s", _PRIVATE) is None
+    assert private == ordinary == {"api_key": "key"}
+    assert all(client.exited for client in clients)
+
+
+def test_echoed_references_are_removed_from_the_response(tmp_path: Path) -> None:
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        (part,) = _multipart_parts(request, "speaker_references")
+        sent = cast(bytes, part.get_payload(decode=True)).decode("ascii")
+        echo = {
+            "speaker_references": json.loads(sent),
+            "request": {"speaker_references": json.loads(sent), "id": "r-1"},
+            "known": json.loads(sent),
+            "events": [json.loads(sent), {"audio": _ALICE_CLIP, "name": "Alice"}],
+            "note": f"got {sent}",
+            "clips": {
+                f"a {_ALICE_CLIP}": 1,
+                f"a {_SAM_CLIP}": [f"data:audio/wav;base64,{_SAM_CLIP}", None, 0.5, True],
+            },
+            "speakers": {"Alice": 1.5, "Sam Lee": "present"},
+        }
+        return httpx2.Response(200, json=_speaker_payload(**echo))
+
+    result = _transport_gateway(handle).transcribe(_speaker_request(tmp_path))
+
+    assert result == _speaker_payload(
+        request={"id": "r-1"},
+        known={},
+        events=[{}, {"audio": "[REDACTED]", "name": "Alice"}],
+        note="got [REDACTED]",
+        clips={
+            "a [REDACTED]": 1,
+            "a [REDACTED]#": ["data:audio/wav;base64,[REDACTED]", None, 0.5, True],
+        },
+        speakers={"Alice": 1.5, "Sam Lee": "present"},
+    )
+
+
+def test_interrupt_during_a_reference_call_propagates(
+    tmp_path: Path, diagnostics: Callable[[], str]
+) -> None:
+    interrupt = KeyboardInterrupt()
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        raise interrupt
+
+    with pytest.raises(KeyboardInterrupt) as raised:
+        _transport_gateway(handle).transcribe(_speaker_request(tmp_path))
+
+    assert raised.value is interrupt
+    assert diagnostics() == ""
+    logging.getLogger("moxtral-test").warning("logging works again")
+    assert "logging works again" in diagnostics()

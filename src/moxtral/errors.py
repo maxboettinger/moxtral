@@ -10,6 +10,8 @@ EXIT_INTERRUPTED = 130
 
 # Appended where the status alone names no cause. The response itself stays behind --debug.
 _DEBUG_RESPONSE_HINT = "Run 'moxtral --debug <command> ...' to see the API response."
+_DEBUG_HINT = "Run again with 'moxtral --debug <command> ...' for details."
+_HIDDEN_HINT = "The details are hidden because they can contain voice samples."
 
 
 class MoxtralError(Exception):
@@ -89,7 +91,7 @@ def _is_network_error(error: Exception) -> bool:
     return isinstance(error, (ConnectionError, httpx2.NetworkError))
 
 
-def _api_error(status_code: int) -> ApiError:
+def _api_error(status_code: int, hint: str) -> ApiError:
     if status_code == 401:
         message = "Authentication failed. Check your Mistral API key and configuration."
     elif status_code == 403:
@@ -98,9 +100,9 @@ def _api_error(status_code: int) -> ApiError:
         message = "Mistral rate limit reached. Wait and retry the request."
     elif status_code == 422:
         advice = "Invalid API request. Check the supplied options and try again."
-        message = f"{advice} {_DEBUG_RESPONSE_HINT}"
+        message = f"{advice} {hint}"
     elif 400 <= status_code <= 499:
-        message = f"Mistral rejected the request (HTTP {status_code}). {_DEBUG_RESPONSE_HINT}"
+        message = f"Mistral rejected the request (HTTP {status_code}). {hint}"
     elif 500 <= status_code <= 599:
         message = f"Mistral server error (HTTP {status_code}). Wait and retry the request."
     else:
@@ -108,10 +110,7 @@ def _api_error(status_code: int) -> ApiError:
     return ApiError(message, status_code=status_code)
 
 
-def translate_exception(error: Exception) -> MoxtralError:
-    """Translate external failures without exposing untrusted exception details."""
-    if isinstance(error, MoxtralError):
-        return error
+def _translate(error: Exception, *, response_hint: str, hint: str) -> MoxtralError:
     if _is_timeout(error):
         return ApiError("The Mistral request timed out. Try again.")
     if _is_network_error(error):
@@ -119,10 +118,24 @@ def translate_exception(error: Exception) -> MoxtralError:
 
     status_code = _status_code(error)
     if status_code is not None:
-        return _api_error(status_code)
-    return MoxtralError(
-        "Unexpected failure. Run again with 'moxtral --debug <command> ...' for details."
-    )
+        return _api_error(status_code, response_hint)
+    return MoxtralError(f"Unexpected failure. {hint}")
+
+
+def translate_exception(error: Exception) -> MoxtralError:
+    """Translate external failures without exposing untrusted exception details."""
+    if isinstance(error, MoxtralError):
+        return error
+    return _translate(error, response_hint=_DEBUG_RESPONSE_HINT, hint=_DEBUG_HINT)
+
+
+def translate_private_exception(error: Exception) -> MoxtralError:
+    """Reduce the failure of a request with voice samples to its category and status code.
+
+    The result is always a new error, because the original, its chain and its response can
+    quote the request. Raise it outside the except block, or it keeps the original as context.
+    """
+    return _translate(error, response_hint=_HIDDEN_HINT, hint=_HIDDEN_HINT)
 
 
 def error_code(error: MoxtralError) -> str:

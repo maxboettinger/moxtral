@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import math
 import mimetypes
-from collections.abc import Callable, Mapping
+import warnings
+from collections.abc import Generator, Mapping
+from contextlib import contextmanager
 from io import BufferedReader
 from types import TracebackType
 from typing import Protocol, Self, cast
@@ -12,6 +15,7 @@ from typing import Protocol, Self, cast
 from mistralai.client import Mistral
 from mistralai.client.utils.retries import BackoffStrategy, RetryConfig
 
+from moxtral.errors import redact, translate_private_exception
 from moxtral.models import (
     InputSource,
     JSONMapping,
@@ -49,8 +53,19 @@ class _SdkClient(Protocol):
     ) -> object: ...
 
 
+class _DebugLogger(Protocol):
+    def debug(self, msg: str, *args: object, **kwargs: object) -> None: ...
+
+
 class _ClientFactory(Protocol):
-    def __call__(self, *, api_key: str) -> object: ...
+    def __call__(self, *, api_key: str, debug_logger: _DebugLogger | None = None) -> object: ...
+
+
+class _SilentLogger:
+    """Drops the request log of the SDK, which holds the whole body under MISTRAL_DEBUG."""
+
+    def debug(self, msg: str, *args: object, **kwargs: object) -> None:
+        pass
 
 
 class _DumpableResponse(Protocol):
@@ -153,6 +168,91 @@ def _annotation_format(name: str, schema: str) -> dict[str, object]:
     }
 
 
+@contextmanager
+def _suppressed_diagnostics() -> Generator[None]:
+    """Stop logging and warnings in the whole process while voice samples are in use.
+
+    The silent SDK logger covers only the request log. SDK hooks such as the deprecation
+    notice log response content through module loggers, and they do so without MISTRAL_DEBUG.
+    """
+    previous = logging.root.manager.disable
+    logging.disable(logging.CRITICAL)
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            yield
+    finally:
+        logging.disable(previous)
+
+
+def _without_references(
+    response: Mapping[str, JSONValue], clips: Mapping[str, str]
+) -> dict[str, JSONValue]:
+    """Drop every echo of the name-to-clip map and redact the clips everywhere else.
+
+    Names outside such a map stay, because the transcript labels its segments with them.
+    """
+    sent_map = json.dumps(clips, separators=(",", ":"))
+    private = (sent_map, *clips.values())
+
+    def clean(value: JSONValue) -> JSONValue:
+        if isinstance(value, str):
+            return redact(value, private)
+        if isinstance(value, dict):
+            return clean_mapping(value)
+        if isinstance(value, list):
+            return [clean(item) for item in value]
+        return value
+
+    def clean_mapping(mapping: Mapping[str, JSONValue]) -> dict[str, JSONValue]:
+        cleaned: dict[str, JSONValue] = {}
+        for key, value in mapping.items():
+            if key == "speaker_references" or (key in clips and clips[key] == value):
+                continue
+            safe_key = redact(key, private)
+            while safe_key in cleaned:
+                safe_key += "#"
+            cleaned[safe_key] = clean(value)
+        return cleaned
+
+    return clean_mapping(response)
+
+
+def _complete_transcription(
+    client: _SdkClient, request: TranscriptionRequest, **options: object
+) -> dict[str, JSONValue]:
+    kwargs: dict[str, object] = {
+        "model": request.model,
+        "timeout_ms": request.timeout_ms,
+        **options,
+    }
+    if request.language is not None:
+        kwargs["language"] = request.language
+    if request.temperature is not None:
+        kwargs["temperature"] = request.temperature
+    if request.diarize:
+        kwargs["diarize"] = True
+    if request.context_bias:
+        kwargs["context_bias"] = list(request.context_bias)
+    if request.timestamps:
+        kwargs["timestamp_granularities"] = list(request.timestamps)
+    retry_config = _retry_config(request.retries)
+    if retry_config is not None:
+        kwargs["retries"] = retry_config
+
+    if request.source.kind is SourceKind.FILE:
+        with _source_path(request.source) as stream:
+            kwargs["file"] = {
+                "content": stream,
+                "file_name": request.source.filename,
+            }
+            response = client.audio.transcriptions.complete(**kwargs)
+    else:
+        kwargs["file_url"] = request.source.value
+        response = client.audio.transcriptions.complete(**kwargs)
+    return _sdk_response_mapping(response)
+
+
 class MistralGateway:
     def __init__(
         self,
@@ -160,10 +260,11 @@ class MistralGateway:
         client_factory: _ClientFactory | None = None,
     ) -> None:
         factory = cast(_ClientFactory, Mistral) if client_factory is None else client_factory
-        self._new_client: Callable[[], _SdkClient] = lambda: cast(
-            _SdkClient,
-            factory(api_key=api_key),
-        )
+
+        def new_client(**options: _DebugLogger) -> _SdkClient:
+            return cast(_SdkClient, factory(api_key=api_key, **options))
+
+        self._new_client = new_client
 
     def ocr(self, request: OcrRequest) -> JSONMapping:
         kwargs: dict[str, object] = {
@@ -208,33 +309,23 @@ class MistralGateway:
             return _sdk_response_mapping(response)
 
     def transcribe(self, request: TranscriptionRequest) -> JSONMapping:
-        kwargs: dict[str, object] = {
-            "model": request.model,
-            "timeout_ms": request.timeout_ms,
-        }
-        if request.language is not None:
-            kwargs["language"] = request.language
-        if request.temperature is not None:
-            kwargs["temperature"] = request.temperature
-        if request.diarize:
-            kwargs["diarize"] = True
-        if request.context_bias:
-            kwargs["context_bias"] = list(request.context_bias)
-        if request.timestamps:
-            kwargs["timestamp_granularities"] = list(request.timestamps)
-        retry_config = _retry_config(request.retries)
-        if retry_config is not None:
-            kwargs["retries"] = retry_config
-
+        if request.speaker_references:
+            return self._transcribe_with_references(request)
         with self._new_client() as client:
-            if request.source.kind is SourceKind.FILE:
-                with _source_path(request.source) as stream:
-                    kwargs["file"] = {
-                        "content": stream,
-                        "file_name": request.source.filename,
-                    }
-                    response = client.audio.transcriptions.complete(**kwargs)
-            else:
-                kwargs["file_url"] = request.source.value
-                response = client.audio.transcriptions.complete(**kwargs)
-            return _sdk_response_mapping(response)
+            return _complete_transcription(client, request)
+
+    def _transcribe_with_references(self, request: TranscriptionRequest) -> JSONMapping:
+        """Send the clips inline and let neither an error nor the response repeat them."""
+        try:
+            with _suppressed_diagnostics():
+                clips = {
+                    reference.name: base64.b64encode(reference.wav).decode("ascii")
+                    for reference in request.speaker_references
+                }
+                with self._new_client(debug_logger=_SilentLogger()) as client:
+                    response = _complete_transcription(client, request, speaker_references=clips)
+                return _without_references(response, clips)
+        except Exception as error:
+            failure = translate_private_exception(error)
+        # Outside the except block, so that the new error does not refer to the original.
+        raise failure
