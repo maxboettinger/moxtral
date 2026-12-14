@@ -1591,6 +1591,36 @@ def test_reencoded_and_cut_echoes_are_private_after_the_sdk(tmp_path: Path) -> N
     )
 
 
+def test_nested_folds_preserve_speech_and_labels_after_the_sdk(tmp_path: Path) -> None:
+    wav = _SAM_WAV[:57] + base64.b64decode("This") + _SAM_WAV[60:-30] + bytes(range(30))
+    references = (SpeakerReference("PrivateAlias", wav), _REFERENCES[0])
+    segment = {**_segment("Alice", 0), "text": "This call is over."}
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        (part,) = _multipart_parts(request, "speaker_references")
+        clip = json.loads(cast(bytes, part.get_payload(decode=True)))["PrivateAlias"]
+        assert clip[76:80] == "This"
+        nested = json.dumps({"PrivateAlias": clip[:76] + "..." + clip[-80:-40] + "\n" + clip[-40:]})
+        middle = json.dumps(nested).replace(r"\"", r"\u0022")
+        outer = json.dumps(middle).replace(r"\\u0022", r"\u005cu0022")
+        mixed = json.dumps({"PrivateAlias": clip[:76], "Alice": [True]})
+        return httpx2.Response(
+            200,
+            json=_speaker_payload(
+                text=clip[:76] + "\nThis call is over.",
+                segments=[segment],
+                extra=[outer, mixed, clip[:76] + r"\u000A" + clip[76:88] + "]"],
+            ),
+        )
+
+    result = _transport_gateway(handle).transcribe(_speaker_request(tmp_path, references))
+    assert result == _speaker_payload(
+        text="[REDACTED]\nThis call is over.",
+        segments=[segment],
+        extra=['"[REDACTED]"', '[REDACTED], "Alice": [true]}', "[REDACTED]]"],
+    )
+
+
 def test_redacted_keys_stay_distinct_without_growing_with_each_collision(tmp_path: Path) -> None:
     def handle(request: httpx2.Request) -> httpx2.Response:
         keys = {_ALICE_CLIP[:size]: size for size in range(32, 288)}

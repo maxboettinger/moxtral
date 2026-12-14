@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import json
 import re
+import struct
 
 import pytest
 from conftest import wav_bytes
@@ -13,6 +14,7 @@ from moxtral._reference_echoes import ReferenceEchoes
 _HIDDEN = 'Jörg/"青\\ 😀 Z'
 _FIRST = base64.b64encode(wav_bytes(fill=0)).decode()
 _SECOND = base64.b64encode(wav_bytes(fill=255)).decode()
+_RAMP = base64.b64encode(wav_bytes()[:44] + struct.pack("<24000h", *range(24_000))).decode()
 _MARKERS = ["", "...", "…", "..", " [truncated]", " (truncated)", "<snip>", "[12 more bytes]", "]"]
 
 
@@ -189,6 +191,76 @@ def test_the_visible_end_of_a_shortened_clip_is_private() -> None:
     assert _echoes().clean_text(f"{_FIRST[:20]}... then more.") == "[REDACTED]... then more."
 
 
+@pytest.mark.parametrize(
+    "fold",
+    ["\n", "\r\n  ", r"\u000A", r"\u000d\u000a\u0009", r"\\n", r"\u005cu000A"],
+    ids=["lf", "indent", "upper", "lower", "nested", "slash"],
+)
+def test_folded_suffix_matches_the_actual_clip_end(fold: str) -> None:
+    echoes = ReferenceEchoes({"Sam": _RAMP})
+    head, tail = _RAMP[:76] + "...", _RAMP[-80:]
+    for width in (40, 7, 1):
+        wrapped = fold.join(tail[i : i + width] for i in range(0, len(tail), width))
+        assert echoes.clean_text(head + wrapped + " then more.") == "[REDACTED] then more."
+        pair = json.dumps({"Sam": head + wrapped, "id": 7})
+        assert echoes.clean_text(pair) == '[REDACTED], "id": 7}'
+    other = tail[:40] + fold + "This call is over."
+    assert echoes.clean_text(head + other) == "[REDACTED]..." + other
+    unpadded = tail[:40] + fold + tail[40:].rstrip("=")
+    assert echoes.clean_text(head + unpadded + " then more.") == "[REDACTED] then more."
+
+
+@pytest.mark.parametrize("slash", [r"\u005c", r"\u005C"], ids=["lower", "upper"])
+def test_unicode_escaped_key_delimiters(slash: str) -> None:
+    refs = {"PrivateAlias": _RAMP}
+    inner = json.dumps(refs)
+    middle = json.dumps(inner).replace(r"\"", r"\u0022")
+    outer = json.dumps(middle).replace(r"\\u0022", slash + "u0022")
+    assert json.loads(json.loads(outer)) == inner
+    cleaned = ReferenceEchoes(refs).clean_text(f"Before {outer} after.")
+    assert cleaned == 'Before "[REDACTED]" after.'
+
+
+@pytest.mark.parametrize(
+    "fold",
+    [r"\u000A", r"\u000d\u000a  ", r"\u0009", r"\u0020", r"\\u000a\t", r"\u005cu000A"],
+    ids=["upper", "lower", "tab", "space", "nested", "slash"],
+)
+def test_unicode_folds_inside_header_and_body(fold: str) -> None:
+    echoes = ReferenceEchoes({"Sam": _RAMP})
+    for start in (76, 8):
+        text = _RAMP[:start] + fold + _RAMP[start:88] + "]"
+        assert echoes.clean_text(text) == "[REDACTED]]"
+
+
+@pytest.mark.parametrize("layers", [0, 1, 2])
+@pytest.mark.parametrize(
+    "value",
+    ["[true]", "[null]", "[false]", "[true, [1]]", '{"a": 2}', '["truncated"]', "[]", "-3.1e2"],
+    ids=["true", "null", "false", "nested", "obj", "string", "empty", "num"],
+)
+def test_non_string_json_after_a_pair_survives(value: str, layers: int) -> None:
+    field = f', "Sam": {value}}}'
+    text = _nest(f'{{"Alice": "{_FIRST[:76]}"' + field, layers)
+    assert _echoes().clean_text(text) == "[REDACTED]" + _nest(field, layers)
+
+
+@pytest.mark.parametrize("marker", ["[truncated]", "[12 more bytes]", "truncated", "--snip--"])
+def test_unquoted_cut_marker_is_not_a_value(marker: str) -> None:
+    text = f'{{"Alice": "{_FIRST[:76]}", "Sam": {marker}'
+    assert _echoes().clean_text(text) == "[REDACTED] " + marker
+
+
+@pytest.mark.parametrize("fold", ["\n", "\r\n  ", r"\u000a", " "], ids=["lf", "crlf", "esc", "sp"])
+def test_matching_word_needs_more_evidence_before_prose(fold: str) -> None:
+    clip = _RAMP[:76] + "This" + _RAMP[80:]
+    echoes = ReferenceEchoes({"Sam": clip})
+    for speech in ("This call is over.", "This: hello.", "This, too."):
+        assert echoes.clean_text(clip[:76] + fold + speech) == "[REDACTED]" + fold + speech
+    for rest in ("]", fold + clip[80:92] + "]"):
+        assert echoes.clean_text(clip[:76] + fold + "This" + rest) == "[REDACTED]]"
+
+
 @pytest.mark.parametrize("width", [1, 2, 3, 4, 8, 76])
 @pytest.mark.parametrize("fold", ["\n", " ", r"\n"])
 def test_folds_of_any_width_are_private(fold: str, width: int) -> None:
@@ -197,11 +269,15 @@ def test_folds_of_any_width_are_private(fold: str, width: int) -> None:
     assert _echoes().clean_text(f"Got {wrapped}] now.") == "Got [REDACTED]] now."
 
 
-@pytest.mark.parametrize("kind", ["folds", "slashes", "fields", "backslashes", "quotes"])
+@pytest.mark.parametrize("kind", ["folds", "slashes", "fields", "backslashes", "quotes", "tail"])
 def test_long_text_is_cleaned(kind: str) -> None:
     clip = base64.b64encode(b"RIFF\x10\x10\x80\x00WAVE" + b"\xff\x00\x7f\x3f" * (2 << 20)).decode()
     echoes = ReferenceEchoes({"Sam": clip})
-    if kind == "folds":
+    if kind == "tail":
+        tail = clip[-2_000_000:].rstrip("=")
+        folded = "\n".join(tail[i : i + 76] for i in range(0, len(tail), 76))
+        assert echoes.clean_text(clip[:76] + "..." + folded + " then.") == "[REDACTED] then."
+    elif kind == "folds":
         clip = "\n".join(clip[i : i + 76] for i in range(0, len(clip), 76))
     elif kind == "slashes":
         clip = clip.replace("/", r"\/")

@@ -7,24 +7,22 @@ lines and stop anywhere. So names are compared after decoding and clips by their
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping
+from array import array
+from collections.abc import Iterable, Iterator, Mapping
 
 _LAYERS = range(3)  # How often the text around a map may have been serialized.
-_ESCAPE = r"\\{1,7}"  # Three nested strings need at most seven backslashes per escape.
+# A backslash can itself be Unicode escaped by an enclosing JSON string.
+_ESCAPE = r"(?:\\u005[cC]|\\){1,7}+"
 _HEX = "[0-9a-fA-F]"
-_SPACE = rf"(?:\s|{_ESCAPE}[rnt])*+"
-_BLANK = rf"(?:[^\S\r\n]|{_ESCAPE}t)"
+_BLANK = rf"(?:[^\S\r\n]|{_ESCAPE}(?:[tf]|u00(?:09|0[bBcC]|20)))"
+_SPACE = rf"(?:{_BLANK}|[\r\n]|{_ESCAPE}(?:[rn]|u000[aAdD]))*+"
 _QUOTE = rf'(?:(?:{_ESCAPE})?"|{_ESCAPE}u0022)'
 _GAP = re.compile(_SPACE)
 _COLON = re.compile(rf"{_SPACE}:")
 _COMMA = re.compile(rf"{_SPACE},{_SPACE}")
 _BRACE = re.compile(rf"{_SPACE}\}}")
 _LINE_END = re.compile(rf'{_BLANK}*+(?=["\r\n]|\Z)')
-# JSON that is not a string. A truncation marker such as [truncated] is not JSON.
-_OTHER_VALUE = re.compile(
-    rf"{_SPACE}(?:-?\d|(?:true|false|null)\b|\{{{_SPACE}(?:{_QUOTE}|\}})"
-    rf"|\[{_SPACE}(?:{_QUOTE}|[\[{{\]]|-?\d[\d.eE+-]*+{_SPACE}[,\]]))"
-)
+_NON_STRING = re.compile(r"-?\d|true|false|null|\{")
 # What is left of an escape or a surrogate pair after a cut.
 _CUT_ESCAPE = re.compile(
     rf"(?:{_ESCAPE}u[dD][89abAB]{_HEX}{{2}}(?!{_ESCAPE}u[dD][c-fC-F]{_HEX}{{2}}))?"
@@ -38,12 +36,12 @@ _AUDIO_URI = re.compile(
 _DATA = re.compile(
     rf"(?:[A-Za-z0-9+/_-]++|{_ESCAPE}/"
     rf"|{_ESCAPE}u00(?:2[bdfBDF]|3[0-9]|[46][1-9a-fA-F]|[57][0-9aA]|5[fF]))++"
-    rf"(?:=|{_ESCAPE}u003[dD]){{0,2}}"
 )
 _DATA_ESCAPE = re.compile(rf"{_ESCAPE}(?:u00({_HEX}{{2}})|/)")
+_PADDING = re.compile(rf"{_SPACE}(?:=|{_ESCAPE}u003[dD])")
 _URL_SAFE = str.maketrans("-_", "+/")
 _HEADER = 16  # RIFF, size and WAVE
-# RIFF alone, or any continuation this long, is data. Shorter matches may be a word.
+# RIFF alone identifies a reference in a known pair.
 _EVIDENCE = 4
 _NOTE = (
     r"[^\w\r\n]{0,8}(?:truncated|snip(?:ped)?|omitted|elided"
@@ -114,6 +112,69 @@ def _data(raw: str) -> str:
     return raw.translate(_URL_SAFE)
 
 
+def _chunks(text: str, pos: int) -> Iterator[tuple[str, int]]:
+    while chunk := _DATA.match(text, _skip_space(text, pos)):
+        pos = chunk.end()
+        block = _data(chunk[0])
+        while not block.endswith("==") and (padding := _PADDING.match(text, pos)):
+            pos = padding.end()
+            block += "="
+        yield block, pos
+
+
+def _suffix_matches(tail: str, endings: Iterable[tuple[str, int]]) -> bytearray:
+    """Mark prefix lengths of tail that end a clip. KMP keeps repetitive PCM linear."""
+    prefix: array[int] = array("I", [0])
+
+    def advance(matched: int, char: str) -> int:
+        while matched and tail[matched] != char:
+            matched = int(prefix[matched - 1])
+        return matched + 1 if tail[matched] == char else 0
+
+    for char in tail[1:]:
+        prefix.append(advance(prefix[-1], char))
+    matches = bytearray(len(tail) + 1)
+    for clip, size in endings:
+        matched = 0
+        for char in clip[max(0, size - len(tail)) : size]:
+            matched = advance(matched, char)
+        while matched >= _EVIDENCE:
+            matches[matched] = 1
+            matched = prefix[matched - 1]
+    return matches
+
+
+def _suffix_end(text: str, pos: int, clips: Iterable[str]) -> int:
+    """Find a visible clip ending across folds, even when prose follows the last line."""
+    endings = [(clip, len(clip) - clip.count("=", -2)) for clip in clips]
+    limit = max(size for _, size in endings)
+    data = bytearray()
+    last = 0
+    for block, end in _chunks(text, pos):
+        if len(data) + len(block) > limit + 2:
+            break
+        data.extend(block.rstrip("=").encode("ascii"))
+        last = end
+        if block.endswith("="):
+            break
+    if len(data) < _EVIDENCE:
+        return 0
+    tail = data.decode("ascii")
+    if any(clip.endswith(tail, 0, size) for clip, size in endings):
+        return last
+
+    # Prose can look like more base64. Only accept matches at a fold boundary.
+    matches = _suffix_matches(tail, endings)
+    size = best = 0
+    for block, end in _chunks(text, pos):
+        size += len(block.rstrip("="))
+        if matches[size]:
+            best = end
+        if end == last:
+            break
+    return best
+
+
 def _symbol(char: str) -> str:
     forms = char + {"+": "-", "/": "_"}.get(char, "")
     codes = "|".join(f"{ord(form):02x}" for form in forms)
@@ -150,7 +211,7 @@ class ReferenceEchoes:
         headers = {clip[:_HEADER] for clip in clips.values()}
         header = "|".join(_SPACE.join(map(_symbol, header)) for header in headers)
         self._start = re.compile(
-            rf"(?P<quote>{_QUOTE})?\{{{_SPACE}(?={_QUOTE})|,{_SPACE}(?={_QUOTE})|(?P<clip>{header})"
+            rf'(?:(?P<quote>{_QUOTE})?\{{|,){_SPACE}(?=["\\])|(?P<clip>{header})'
         )
 
     def is_entry(self, value: str, *, transcript: bool) -> bool:
@@ -167,8 +228,7 @@ class ReferenceEchoes:
         end, size, offset = pos, 0, 0
         if uri := _AUDIO_URI.match(text, _skip_space(text, pos)):
             pos = uri.end()
-        while chunk := _DATA.match(text, _skip_space(text, pos)):
-            block = _data(chunk[0])
+        for block, next_pos in _chunks(text, pos):
             # Unrelated audio URIs can also begin with RIFF. Compare the available header.
             evidence = _HEADER if uri and not offset else _EVIDENCE
             clips = [clip for clip in clips if clip.startswith(block[:evidence], offset)]
@@ -176,21 +236,21 @@ class ReferenceEchoes:
                 break
             # Without a gap there is no telling where data ends, so take the whole run.
             clips = [clip for clip in clips if clip.startswith(block, offset)]
-            pos = chunk.end()
+            end, size = pos, offset
+            pos = next_pos
             offset += len(block)
             complete = any(clip[offset : offset + 1] in ("", "=") for clip in clips)
-            # Keep the A in "A caller speaks", unless what follows continues the clip.
-            if complete or offset - size >= _EVIDENCE or not _SPEECH.match(text, pos):
+            # Defer a short word before prose until another matching fold confirms it.
+            word = len(block) < _EVIDENCE or (
+                len(block) < _HEADER and block.isalpha() and (block.islower() or block.istitle())
+            )
+            if complete or not size or not word or not _SPEECH.match(text, pos):
                 end, size = pos, offset
             if complete or not clips:
                 break
         # A shortened clip may still show its last bytes, as in UklGR...AAAA.
         if size >= _EVIDENCE and (gap := _ELISION.match(text, end)):
-            chunk = _DATA.match(text, gap.end())
-            last = _data(chunk[0]).rstrip("=") if chunk else ""
-            endings = (clip.rstrip("=").endswith(last) for clip in self.clips.values())
-            if chunk and len(last) >= _EVIDENCE and any(endings):
-                end = chunk.end()
+            end = _suffix_end(text, gap.end(), self.clips.values()) or end
         return end, size
 
     def _pair_end(self, text: str, pos: int, depth: int, *, cut: bool) -> tuple[int, bool] | None:
@@ -213,8 +273,14 @@ class ReferenceEchoes:
         value = _skip_space(text, colon.end())
         quote, start = _char(text, value, depth)
         if quote != '"':
-            if not cut or _OTHER_VALUE.match(text, value):
+            if not cut or _NON_STRING.match(text, value):
                 return None
+            # An array belongs to another field unless it is a cut marker such as
+            # [truncated] or [12 more bytes]. A quoted marker is still a JSON string.
+            if quote == "[":
+                first, _ = _char(text, _skip_space(text, start), depth)
+                if first in {'"', "{", "[", "]"} or not _ELISION.match(text, value):
+                    return None
             partial = self._cut_end(text, value, "")
             return partial if partial and partial[0] > value else (colon.end(), False)
         end, size = self._clip_end(text, start)
