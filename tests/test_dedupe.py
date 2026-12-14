@@ -21,10 +21,15 @@ from moxtral.dedupe import (
 from moxtral.errors import InputError
 from moxtral.models import (
     InputSource,
+    JSONMapping,
     JSONValue,
     Operation,
     SavedResult,
     SourceKind,
+    ocr_request_factory,
+    ocr_request_metadata,
+    transcription_request_factory,
+    transcription_request_metadata,
 )
 
 
@@ -860,3 +865,46 @@ def test_record_stops_waiting_for_a_held_lock(
             fcntl.flock(holder, fcntl.LOCK_UN)
 
     assert index_path.read_bytes().endswith(b"\n")
+
+
+_PINNED_SOURCE = InputSource(SourceKind.URL, "https://example.test/a.pdf", "a.pdf")
+
+
+# Digests computed at e32103e (v0.6.0). Index entries written by that release store them, so a
+# change here makes moxtral pay again for every source it has already processed.
+@pytest.mark.parametrize(
+    ("metadata", "digest"),
+    [
+        (
+            ocr_request_metadata(ocr_request_factory(model="mistral-ocr-latest")(_PINNED_SOURCE)),
+            "5577d69c3130b6bd3a518fc187ade18117d7fe410f98cc160e2b77ad5f9975fc",
+        ),
+        (
+            ocr_request_metadata(
+                ocr_request_factory(
+                    model="mistral-ocr-latest",
+                    pages="0,2-4",
+                    table_format="html",
+                    extract_header=True,
+                    include_images=True,
+                    image_limit=3,
+                    include_blocks=True,
+                    confidence="word",
+                )(_PINNED_SOURCE)
+            ),
+            "4dd342545a1d15a4631599356645031c923502f76692ebb82c7da96337554f7d",
+        ),
+        (
+            transcription_request_metadata(
+                transcription_request_factory(model="voxtral-mini-transcribe-3")(_PINNED_SOURCE)
+            ),
+            "2f18c45e5a8abf9bfa433fb2c3946e84624109e84a5ebf3db370a8f6f2f232fc",
+        ),
+    ],
+    ids=["default-ocr", "ocr-options", "default-transcription"],
+)
+def test_fingerprints_match_the_ones_in_existing_indexes(
+    metadata: JSONMapping,
+    digest: str,
+) -> None:
+    assert request_fingerprint(metadata) == digest

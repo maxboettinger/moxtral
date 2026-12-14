@@ -162,6 +162,8 @@ class MistralGateway:
             "model": request.model,
             "document": _ocr_document(request.source),
             "timeout_ms": request.timeout_ms,
+            # Always sent: the SDK default is true since mistralai 2.7.2.
+            "include_blocks": request.include_blocks,
         }
         if request.pages is not None:
             kwargs["pages"] = request.pages
@@ -177,8 +179,6 @@ class MistralGateway:
             kwargs["image_limit"] = request.image_limit
         if request.image_min_size is not None:
             kwargs["image_min_size"] = request.image_min_size
-        if request.include_blocks:
-            kwargs["include_blocks"] = True
         if request.confidence is not None:
             kwargs["confidence_scores_granularity"] = request.confidence
         retry_config = _retry_config(request.retries)

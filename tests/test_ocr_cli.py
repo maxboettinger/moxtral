@@ -810,6 +810,30 @@ def test_dry_run_json_emits_request_records(
     assert harness.api_keys == []
 
 
+@pytest.mark.parametrize("flags", [(), ("--include-blocks",)])
+def test_dry_run_block_confidence_reports_blocks_on(
+    harness: Harness,
+    tmp_path: Path,
+    flags: tuple[str, ...],
+) -> None:
+    source = make_pdf(tmp_path)
+
+    result = harness.invoke("--dry-run", "--json", "--confidence", "block", *flags, str(source))
+
+    assert result.exit_code == 0, result.output
+    request = cast("dict[str, JSONValue]", parse_ndjson(result.stdout)[0]["request"])
+    assert request["confidence"] == "block"
+    assert request["include_blocks"] is True
+
+
+def test_help_says_block_confidence_needs_ocr_4_1_and_turns_blocks_on() -> None:
+    result = CliRunner().invoke(cli, ["ocr", "--help"])
+
+    text = " ".join(result.stdout.split())
+    assert "[none|page|word|block]" in text
+    assert "block needs OCR 4.1 and turns on --include-blocks" in text
+
+
 def test_retries_defaults_to_three_and_is_tunable(harness: Harness, tmp_path: Path) -> None:
     source = make_pdf(tmp_path)
 

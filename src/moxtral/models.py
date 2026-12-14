@@ -12,7 +12,7 @@ from typing import Literal, TypeAlias
 from moxtral.errors import InputError
 
 TableFormat: TypeAlias = Literal["markdown", "html"]
-Confidence: TypeAlias = Literal["page", "word"]
+Confidence: TypeAlias = Literal["page", "word", "block"]
 TimestampGranularity: TypeAlias = Literal["segment", "word"]
 JSONScalar: TypeAlias = bool | int | float | str | None
 JSONValue: TypeAlias = JSONScalar | list["JSONValue"] | dict[str, "JSONValue"]
@@ -20,7 +20,7 @@ JSONMapping: TypeAlias = Mapping[str, JSONValue]
 
 _PAGE_TOKEN = re.compile(r"[0-9]+(?:-[0-9]+)?")
 _TABLE_FORMATS: tuple[TableFormat, ...] = ("markdown", "html")
-_CONFIDENCE_VALUES: tuple[Confidence, ...] = ("page", "word")
+_CONFIDENCE_VALUES: tuple[Confidence, ...] = ("page", "word", "block")
 _TIMESTAMP_VALUES: tuple[TimestampGranularity, ...] = ("segment", "word")
 
 DEFAULT_RETRIES = 3
@@ -244,7 +244,7 @@ def ocr_request_factory(
     if table_format is not None and table_format not in _TABLE_FORMATS:
         raise InputError("--table-format must be 'markdown' or 'html'.")
     if confidence is not None and confidence not in _CONFIDENCE_VALUES:
-        raise InputError("--confidence must be 'page' or 'word'.")
+        raise InputError("--confidence must be 'page', 'word', or 'block'.")
 
     _validate_nonnegative_option(image_limit, "--image-limit")
     _validate_nonnegative_option(image_min_size, "--image-min-size")
@@ -252,6 +252,8 @@ def ocr_request_factory(
         raise InputError("--image-limit and --image-min-size require --include-images.")
     _validate_retries(retries)
     timeout_ms = _timeout_milliseconds(timeout_seconds)
+    # Block scores arrive on the blocks, so asking for them asks for the blocks.
+    include_blocks = include_blocks or confidence == "block"
 
     def build(source: InputSource) -> OcrRequest:
         return OcrRequest(

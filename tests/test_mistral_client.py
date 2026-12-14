@@ -1,14 +1,17 @@
 from __future__ import annotations
 
 import inspect
-from collections.abc import Mapping
+import json
+from collections.abc import Mapping, Sequence
 from contextlib import AbstractContextManager
 from io import BufferedReader
 from pathlib import Path
 from types import TracebackType
 from typing import Self, cast
 
+import httpx
 import pytest
+from mistralai.client import Mistral
 from mistralai.client.utils.retries import RetryConfig
 
 from moxtral.mistral_client import (
@@ -21,6 +24,7 @@ from moxtral.models import (
     OcrSourceKind,
     SourceKind,
     TranscriptionRequest,
+    ocr_request_factory,
 )
 
 
@@ -236,6 +240,7 @@ def test_ocr_local_image_uses_image_data_url(tmp_path: Path) -> None:
                 "image_url": "data:image/png;base64,cG5n",
             },
             "timeout_ms": 1,
+            "include_blocks": False,
         }
     ]
 
@@ -283,6 +288,7 @@ def test_ocr_url_uses_original_url_and_omits_unset_options(
             "model": "ocr",
             "document": expected_document,
             "timeout_ms": 300_000,
+            "include_blocks": False,
         }
     ]
 
@@ -597,3 +603,95 @@ def test_retry_config_budget_is_finite_for_huge_retry_counts() -> None:
     # 10_000 + 1_000 = 11_000.
     expected = 19_000 + (100_000 - 4) * 11_000
     assert config.backoff.max_elapsed_time == expected
+
+
+def _wire_gateway(
+    payload: dict[str, object],
+    bodies: list[dict[str, object]],
+) -> MistralGateway:
+    """Build a gateway on the real SDK client whose HTTP requests never leave the process."""
+
+    def handle(http_request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(http_request.content))
+        return httpx.Response(200, json=payload)
+
+    def factory(*, api_key: str) -> object:
+        return Mistral(api_key=api_key, client=httpx.Client(transport=httpx.MockTransport(handle)))
+
+    return MistralGateway("contract-test-only", client_factory=factory)
+
+
+def _wire_payload(pages: Sequence[object]) -> dict[str, object]:
+    return {"model": "ocr", "pages": list(pages), "usage_info": {"pages_processed": len(pages)}}
+
+
+def _wire_request(**options: object) -> OcrRequest:
+    source = url_source("https://example.test/report.pdf", filename="report.pdf")
+    return ocr_request_factory(model="ocr", retries=0, **options)(source)  # ty: ignore[invalid-argument-type]
+
+
+@pytest.mark.parametrize(
+    ("options", "include_blocks", "granularity"),
+    [
+        ({}, False, None),
+        ({"include_blocks": True}, True, None),
+        ({"confidence": "word"}, False, "word"),
+        ({"confidence": "block"}, True, "block"),
+    ],
+)
+def test_ocr_http_body_always_states_include_blocks(
+    options: dict[str, object],
+    include_blocks: bool,
+    granularity: str | None,
+) -> None:
+    bodies: list[dict[str, object]] = []
+    gateway = _wire_gateway(_wire_payload([]), bodies)
+
+    gateway.ocr(_wire_request(**options))
+
+    (body,) = bodies
+    assert body["include_blocks"] is include_blocks
+    assert body.get("confidence_scores_granularity") == granularity
+
+
+def test_block_confidence_scores_survive_the_sdk_response_mapping() -> None:
+    box = {"top_left_x": 1, "top_left_y": 2, "bottom_right_x": 3, "bottom_right_y": 4}
+    blocks = [
+        {
+            **box,
+            "type": "text",
+            "content": "Total",
+            "confidence_scores": {
+                "average_content_confidence_score": 0.98,
+                "minimum_content_confidence_score": 0.71,
+                "block_type_confidence_score": 0.99,
+            },
+        },
+        {
+            **box,
+            "type": "image",
+            "content": "![img-0.jpeg](img-0.jpeg)",
+            "image_id": "img-0.jpeg",
+            "confidence_scores": {
+                "average_content_confidence_score": None,
+                "minimum_content_confidence_score": None,
+                "block_type_confidence_score": 0.87,
+            },
+        },
+    ]
+    page = {
+        "index": 0,
+        "markdown": "Total",
+        "images": [],
+        "dimensions": {"dpi": 200, "height": 100, "width": 100},
+        "confidence_scores": {
+            "average_page_confidence_score": 0.95,
+            "minimum_page_confidence_score": 0.71,
+        },
+        "blocks": blocks,
+    }
+    gateway = _wire_gateway(_wire_payload([page]), [])
+
+    result = gateway.ocr(_wire_request(confidence="block"))
+
+    assert result == _wire_payload([page])

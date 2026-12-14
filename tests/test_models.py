@@ -5,6 +5,7 @@ from typing import cast
 
 import pytest
 
+from moxtral.dedupe import request_fingerprint
 from moxtral.errors import InputError
 from moxtral.models import (
     DEFAULT_TRANSCRIPTION_MODEL,
@@ -190,6 +191,28 @@ def test_ocr_choice_values_are_checked_at_runtime(
                 model="ocr",
                 confidence=cast(Confidence, "line"),
             )
+
+
+def test_block_confidence_turns_blocks_on(source: InputSource) -> None:
+    implied = ocr_request_factory(model="ocr", confidence="block")(source)
+    explicit = ocr_request_factory(model="ocr", confidence="block", include_blocks=True)(source)
+
+    assert implied.confidence == "block"
+    assert implied.include_blocks is True
+    assert implied == explicit
+    assert request_fingerprint(ocr_request_metadata(implied)) == request_fingerprint(
+        ocr_request_metadata(explicit)
+    )
+
+
+@pytest.mark.parametrize("confidence", [None, "page", "word"])
+def test_other_confidence_values_leave_blocks_off(
+    source: InputSource,
+    confidence: Confidence | None,
+) -> None:
+    request = ocr_request_factory(model="ocr", confidence=confidence)(source)
+
+    assert request.include_blocks is False
 
 
 @pytest.mark.parametrize(

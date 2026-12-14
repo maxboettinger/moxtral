@@ -106,10 +106,10 @@ def create_result_store() -> ResultStore:
 )
 @click.option(
     "--confidence",
-    type=click.Choice(["none", "page", "word"]),
+    type=click.Choice(["none", "page", "word", "block"]),
     default="none",
     show_default=True,
-    help="Confidence score granularity.",
+    help="Confidence score granularity; block needs OCR 4.1 and turns on --include-blocks.",
 )
 @batch_options(stdout_help="Also write OCR Markdown to standard output.")
 @global_options
