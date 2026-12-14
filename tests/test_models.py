@@ -611,9 +611,18 @@ def test_compact_schema_removes_whitespace_and_keeps_key_order_and_text() -> Non
         ('{"type": "object", "maximum": NaN}', "NaN"),
         ('{"type": "object", "maximum": -Infinity}', "Infinity"),
         ('{"type": "object", "maximum": 1e400}', "strict JSON does not allow"),
-        ('{"type": "object", "maximum": ' + "9" * 5000 + "}", "strict JSON does not allow"),
+        pytest.param(
+            '{"type": "object", "maximum": ' + "9" * 5000 + "}",
+            "strict JSON does not allow",
+            id="huge-integer",
+        ),
         ('{"type": "object", "title": "\\ud800"}', "strict JSON does not allow"),
-        ('{"type": "object", "a": ' + "[" * 100_000 + "]" * 100_000 + "}", "nested too deeply"),
+        # pytest puts the id into an environment variable, which Windows limits to 32,767 characters.
+        pytest.param(
+            '{"type": "object", "a": ' + "[" * 100_000 + "]" * 100_000 + "}",
+            "nested too deeply",
+            id="deep-nesting",
+        ),
         ('[{"type": "object"}]', '"type": "object" at the top level'),
         ('"private-text"', '"type": "object" at the top level'),
         ('{"invoice": "private-text"}', '"type": "object" at the top level'),
