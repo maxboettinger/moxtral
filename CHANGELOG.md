@@ -6,6 +6,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-14
+
 ### Changed
 
 - **Breaking**: a bad option value, such as `--pages` or an incompatible
@@ -35,6 +37,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Import the Mistral SDK only when creating a gateway, cutting CLI startup time
   and memory on commands that do not call the API.
 - Speed up duplicate-index lookups and terminal sanitization on clean text.
+- Use uv, Ruff and ty for development and CI.
+- Add a new logo and shorten the README around installation, examples and scripting.
 
 ### Added
 
