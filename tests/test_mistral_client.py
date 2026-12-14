@@ -1,14 +1,16 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import inspect
 import json
 import logging
+import selectors
 import traceback
 import warnings
 from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, closing, contextmanager
 from dataclasses import replace
 from email import policy
 from email.message import MIMEPart
@@ -1082,14 +1084,29 @@ def test_retries_send_the_clips_read_before_the_file_changed(tmp_path: Path) -> 
     assert bodies == [(expected, (tmp_path / "call.mp3").read_bytes())] * 2
 
 
+class _IgnoreSelectorAnnouncement(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        return not (
+            record.name == "asyncio"
+            and record.levelno == logging.DEBUG
+            and record.filename == "selector_events.py"
+            and record.getMessage() == f"Using selector: {selectors.DefaultSelector.__name__}"
+            and not record.exc_info
+            and not record.stack_info
+        )
+
+
 @pytest.fixture
 def diagnostics(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> Iterator[Callable[[], str]]:
-    """Turn on every diagnostic of the SDK and return a reader for all that was written."""
+    """Capture all warnings and all logs except asyncio's selector announcement."""
     monkeypatch.setenv("MISTRAL_DEBUG", "1")
     caplog.set_level(logging.DEBUG)
-    with warnings.catch_warnings(record=True) as caught:
+    with (
+        caplog.filtering(_IgnoreSelectorAnnouncement()),
+        warnings.catch_warnings(record=True) as caught,
+    ):
         warnings.simplefilter("always")
         yield lambda: caplog.text + "".join(str(warning.message) for warning in caught)
 
@@ -1279,7 +1296,9 @@ def test_successful_reference_call_logs_nothing(
 
     gateway = _transport_gateway(handle)
     gateway.transcribe(_speaker_request(tmp_path))
-    assert diagnostics() == ""
+    # Unrelated event loops can announce their selector while DEBUG capture is active.
+    with closing(asyncio.SelectorEventLoop()):
+        assert diagnostics() == ""
 
     # The same call without references logs as before, also after a private one.
     gateway.transcribe(_speaker_request(tmp_path, ()))
