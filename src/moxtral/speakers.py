@@ -58,78 +58,83 @@ def _parse(position: int, value: str) -> tuple[str, str]:
     return name.strip(), path
 
 
-def _fmt_fields(data: bytes) -> tuple[int, int, int, int] | None:
-    """Return tag, channels, rate and bit depth of the first fmt chunk before the data chunk."""
+def _pcm_frame_size(data: bytes, offset: int) -> int:
+    tag, channels, rate, byte_rate, alignment, bits = _FMT_FIELDS.unpack_from(data, offset)
+    if tag != _PCM_TAG or bits not in _PCM_BIT_DEPTHS:
+        raise _Rejected("is not uncompressed PCM audio.")
+    if not channels or not rate or alignment != channels * (bits // 8):
+        raise _Rejected("is not a valid WAV file.")
+    if byte_rate != rate * alignment:
+        raise _Rejected("is not a valid WAV file.")
+    return int(alignment)
+
+
+def _validate_wav(data: bytes) -> int:
+    """Check all chunk bounds and return the exact number of PCM bytes."""
+    if len(data) < 12 or data[:4] != b"RIFF" or data[8:12] != b"WAVE":
+        raise _Rejected("is not a WAV file.")
+    end = 8 + int.from_bytes(data[4:8], "little")
+    if end > len(data):
+        raise _Rejected("is truncated.")
+    if end != len(data):
+        raise _Rejected("is not a valid WAV file.")
+
+    frame_size = None
+    data_size = None
     offset = 12
-    while offset + _CHUNK_HEADER.size <= len(data):
-        chunk_id, size = _CHUNK_HEADER.unpack_from(data, offset)
+    while offset < end:
         body = offset + _CHUNK_HEADER.size
-        if chunk_id == b"data":
-            return None
+        if body > end:
+            raise _Rejected("is truncated.")
+        chunk_id, size = _CHUNK_HEADER.unpack_from(data, offset)
+        offset = body + size
+        if offset > end:
+            raise _Rejected("is truncated.")
+
         if chunk_id == b"fmt ":
-            if size < _FMT_FIELDS.size or body + _FMT_FIELDS.size > len(data):
+            if frame_size is not None or size < _FMT_FIELDS.size:
                 raise _Rejected("is not a valid WAV file.")
-            tag, channels, rate, _, _, bits = _FMT_FIELDS.unpack_from(data, body)
-            return int(tag), int(channels), int(rate), int(bits)
-        offset = body + size + (size & 1)
-    return None
+            frame_size = _pcm_frame_size(data, body)
+        elif chunk_id == b"data":
+            # wave rounds down the frame count when the last frame is incomplete.
+            if frame_size is None or data_size is not None or size % frame_size:
+                raise _Rejected("is not a valid WAV file.")
+            data_size = int(size)
+
+        # Python's wave writer omits the pad byte on an odd final data chunk.
+        if chunk_id == b"data" and offset == end:
+            break
+        offset += size & 1
+        if offset > end:
+            raise _Rejected("is truncated.")
+
+    if data_size is None:
+        raise _Rejected("is not a valid WAV file.")
+    return data_size
 
 
 def _clean_wav(data: bytes) -> bytes:
     """Check the clip and return it rebuilt as a bare PCM WAV with the same frames."""
-    if len(data) < 12 or data[:4] != b"RIFF" or data[8:12] != b"WAVE":
-        raise _Rejected("is not a WAV file.")
-    fmt = _fmt_fields(data)
-    if fmt is None:
-        raise _Rejected("is not a valid WAV file.")
-    tag, channels, rate, bits = fmt
-    if tag != _PCM_TAG or bits not in _PCM_BIT_DEPTHS:
-        raise _Rejected("is not uncompressed PCM audio.")
-    if channels == 0 or rate == 0:
-        raise _Rejected("is not a valid WAV file.")
-
+    data_size = _validate_wav(data)
     try:
         with wave.open(io.BytesIO(data), "rb") as reader:
-            width = reader.getsampwidth()
-            frames = reader.getnframes()
-            if (
-                reader.getnchannels() != channels
-                or reader.getframerate() != rate
-                or width * 8 != bits
-            ):
-                raise _Rejected("is not a valid WAV file.")
-            # Integer frame counts. Both limits are inclusive.
-            if frames < MIN_CLIP_SECONDS * rate:
+            params = reader.getparams()
+            frames = params.nframes
+            if frames < MIN_CLIP_SECONDS * params.framerate:
                 raise _Rejected(f"is shorter than {MIN_CLIP_SECONDS} seconds.")
-            if frames > MAX_CLIP_SECONDS * rate:
+            if frames > MAX_CLIP_SECONDS * params.framerate:
                 raise _Rejected(f"is longer than {MAX_CLIP_SECONDS} seconds.")
-            frame_size = channels * width
-            # The header claims more audio than the file holds. Nothing is read from header sizes.
-            if frames * frame_size > len(data):
-                raise _Rejected("is truncated.")
             pcm = reader.readframes(frames)
-    except (wave.Error, EOFError, struct.error):
-        raise _Rejected("is not a valid WAV file.") from None
-    if len(pcm) != frames * frame_size:
-        raise _Rejected("is truncated.")
+            if len(pcm) != data_size:
+                raise _Rejected("is truncated.")
 
-    header = struct.pack(
-        "<4sI4s4sIHHIIHH4sI",
-        b"RIFF",
-        36 + len(pcm),
-        b"WAVE",
-        b"fmt ",
-        16,
-        _PCM_TAG,
-        channels,
-        rate,
-        rate * frame_size,
-        frame_size,
-        bits,
-        b"data",
-        len(pcm),
-    )
-    return header + pcm
+        clean = io.BytesIO()
+        with wave.open(clean, "wb") as writer:
+            writer.setparams(params)
+            writer.writeframes(pcm)
+        return clean.getvalue()
+    except (wave.Error, EOFError, RuntimeError, struct.error):
+        raise _Rejected("is not a valid WAV file.") from None
 
 
 def _read_clip(position: int, text: str) -> bytes:

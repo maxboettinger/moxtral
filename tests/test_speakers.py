@@ -340,6 +340,11 @@ def _riff(*chunks: bytes) -> bytes:
     return b"RIFF" + len(body).to_bytes(4, "little") + body
 
 
+def _with_field(offset: int, value: int, size: int = 4) -> bytes:
+    data = wav_bytes()
+    return data[:offset] + value.to_bytes(size, "little") + data[offset + size :]
+
+
 _FMT = wav_chunk(b"fmt ", struct.pack("<HHIIHH", 1, 1, 8_000, 16_000, 2, 16))
 
 _BAD: list[Any] = [
@@ -378,10 +383,24 @@ _BAD: list[Any] = [
     pytest.param(lambda: wav_bytes(trim=20_000), "truncated", id="cut"),
     pytest.param(lambda: wav_bytes(trim=2), "truncated", id="cut1"),
     pytest.param(lambda: wav_bytes(data_size=24_001 * 2), "truncated", id="claim1"),
-    pytest.param(lambda: wav_bytes(trim=48_004), "not a valid WAV", id="nohdr"),
-    pytest.param(lambda: wav_bytes(data_size=0xFFFFFFFF), "longer than 15 seconds", id="huge"),
+    pytest.param(lambda: wav_bytes(trim=48_004), "truncated", id="nohdr"),
+    pytest.param(lambda: wav_bytes(data_size=0xFFFFFFFF), "truncated", id="huge"),
     pytest.param(lambda: wav_bytes(100, data_size=48_000), "truncated", id="claim3"),
-    pytest.param(lambda: wav_bytes(frames=10, channels=0xFFFF, width=4), "shorter", id="wide"),
+    pytest.param(lambda: wav_bytes(3, rate=1, channels=32_768), "not a valid WAV", id="wide"),
+    pytest.param(lambda: _with_field(32, 1, 2), "not a valid WAV", id="align"),
+    pytest.param(lambda: _with_field(28, 8_000), "not a valid WAV", id="byterate"),
+    pytest.param(lambda: _with_field(16, 100_000), "truncated", id="fmtend"),
+    pytest.param(lambda: _with_field(4, 48_038), "truncated", id="riffbig"),
+    pytest.param(lambda: wav_bytes() + b"xx", "not a valid WAV", id="riffsmall"),
+    pytest.param(lambda: wav_bytes(after=(b"junk",)), "truncated", id="tail"),
+    pytest.param(lambda: wav_bytes(after=(b"JUNK" + b"\\xff" * 4,)), "truncated", id="tagend"),
+    pytest.param(lambda: wav_bytes(before=(_FMT,)), "not a valid WAV", id="twofmt"),
+    pytest.param(
+        lambda: wav_bytes(after=(wav_chunk(b"data", b"xx"),)), "not a valid WAV", id="twodata"
+    ),
+    pytest.param(
+        lambda: _riff(_FMT, wav_chunk(b"data", bytes(48_001))), "not a valid WAV", id="partial"
+    ),
 ]
 
 
@@ -442,7 +461,7 @@ def test_the_clip_is_rebuilt_without_extra_chunks(tmp_path: Path) -> None:
     noisy = wav_bytes(
         fill=5,
         before=(wav_chunk(b"LIST", b"INFOISFT" + b"tagged"), wav_chunk(b"junk", b"odd")),
-        after=(wav_chunk(b"id3 ", b"title"), b"\xff\xfe\xfd"),
+        after=(wav_chunk(b"id3 ", b"title"),),
     )
     (tmp_path / "clean.wav").write_bytes(clean)
     (tmp_path / "noisy.wav").write_bytes(noisy)
@@ -470,15 +489,16 @@ def test_the_clip_does_not_depend_on_the_file_name_or_tags(tmp_path: Path) -> No
     assert first == renamed
 
 
-def test_a_partial_trailing_frame_is_dropped(tmp_path: Path) -> None:
-    data = wav_bytes(fill=2)
-    # Grow the data chunk by one byte: the stray byte is half a 16-bit frame.
+def test_unpadded_odd_pcm_from_wave_keeps_every_frame(tmp_path: Path) -> None:
     path = tmp_path / "odd.wav"
-    path.write_bytes(data[:40] + (48_001).to_bytes(4, "little") + data[44:] + b"\x02\x00")
+    pcm = b"\x80" * 24_000 + b"\x81"
+    with wave.open(str(path), "wb") as writer:
+        writer.setparams((1, 1, 8_000, 0, "NONE", "not compressed"))
+        writer.writeframes(pcm)
 
     reference = read_speakers((f"A={path}",))[0]
 
-    assert reference.wav == wav_bytes(fill=2)
+    assert _parse_wav(reference.wav) == ((1, 1, 8_000), pcm)
 
 
 def test_references_hide_the_name_and_the_clip_from_every_representation(
