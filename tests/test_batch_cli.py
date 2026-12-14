@@ -1,8 +1,13 @@
 from __future__ import annotations
 
 import errno
+import json
 import os
+import select
 import signal
+import subprocess
+import sys
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
@@ -984,6 +989,78 @@ def test_ctrl_c_while_writing_stdout_ends_the_stream_at_once(
     assert len(harness.gateway.requests) == 1
 
 
+def _pipe_is_full_and_still(read_end: int, write_end: int) -> bool:
+    """Whether the pipe has no room and its content did not change for a moment."""
+    import fcntl
+    import termios
+
+    def unread() -> int:
+        buffer = bytearray(4)
+        fcntl.ioctl(read_end, termios.FIONREAD, buffer)
+        return int.from_bytes(buffer, sys.byteorder)
+
+    before = unread()
+    if select.select([], [write_end], [], 0)[1]:
+        return False
+    # A writer that just filled the pipe blocks within microseconds.
+    time.sleep(0.02)
+    return not select.select([], [write_end], [], 0)[1] and unread() == before
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX pipes and signals")
+def test_ctrl_c_while_stdout_is_full_exits_at_once_and_writes_nothing_more(
+    tmp_path: Path,
+) -> None:
+    # A record longer than PIPE_BUF, so the blocked write can be cut inside a line.
+    folder = tmp_path / ("d" * 200) / ("d" * 200)
+    folder.mkdir(parents=True)
+    source = str(make_pdf(folder))
+    environment = {**os.environ, "MOXTRAL_HOME": str(tmp_path / "home")}
+    environment.pop("MISTRAL_API_KEY", None)
+    read_end, write_end = os.pipe()
+    process = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "from moxtral.cli.main import cli; cli()",
+            "ocr",
+            "--json",
+            "--dry-run",
+            *[source] * 1000,
+        ],
+        stdout=write_end,
+        stderr=subprocess.PIPE,
+        env=environment,
+    )
+    try:
+        deadline = time.monotonic() + 10
+        while not _pipe_is_full_and_still(read_end, write_end):
+            assert process.poll() is None, "the run ended before the pipe was full"
+            assert time.monotonic() < deadline, "the pipe never filled"
+        process.send_signal(signal.SIGINT)
+        try:
+            returncode: int | None = process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            returncode = None
+    finally:
+        process.kill()
+        process.wait()
+        os.close(write_end)
+        with os.fdopen(read_end, "rb") as reader:
+            output = reader.read()
+        assert process.stderr is not None
+        with process.stderr:
+            errors = process.stderr.read().decode()
+
+    assert returncode == 130, f"exit code {returncode}, stderr: {errors}"
+    *lines, rest = output.split(b"\n")
+    records = [json.loads(line) for line in lines]
+    assert records
+    assert {record["status"] for record in records} == {"dry_run"}
+    assert b"summary" not in rest
+    assert not rest.endswith(b"}")
+
+
 def test_quiet_interrupt_still_emits_the_records_but_no_summary_line(
     harness: Harness, make_source: SourceFactory
 ) -> None:
@@ -1085,6 +1162,37 @@ def test_output_dir_without_a_readable_result_fails_the_source(
     assert [request.source.path for request in harness.gateway.requests[1:]] == (
         [] if flags else [later]
     )
+
+
+@pytest.mark.skipif(
+    os.name != "posix" or os.geteuid() == 0, reason="POSIX permissions, which root ignores"
+)
+@pytest.mark.parametrize("flags", [(), ("--dry-run",)], ids=["run", "dry-run"])
+def test_output_dir_with_a_saved_folder_without_search_permission_fails_the_source(
+    harness: Harness,
+    make_source: SourceFactory,
+    saved_dir: Path,
+    tmp_path: Path,
+    flags: tuple[str, ...],
+) -> None:
+    source = make_source("sample")
+    harness.invoke(str(source))
+    saved_dir.chmod(0o600)
+    try:
+        result = harness.invoke(
+            str(source), "--output-dir", str(tmp_path / "custom-output"), "--json", *flags
+        )
+    finally:
+        saved_dir.chmod(0o700)
+
+    assert result.exit_code == 1, result.stderr
+    records = parse_ndjson(result.stdout)
+    _assert_records_match_schema(records)
+    error = cast("dict[str, JSONValue]", records[0]["error"])
+    assert error["code"] == "persistence_error"
+    assert "--force" in cast(str, error["message"])
+    assert records[1:] == [_summary(failed=1)]
+    assert len(harness.gateway.requests) == 1
 
 
 def _file_instead_of_folder(path: Path) -> None:

@@ -105,13 +105,21 @@ def _artifact_path(value: object) -> Path | None:
     return Path(value)
 
 
-def _path_exists(path: Path | None) -> bool:
+def _path_exists(
+    path: Path | None, on_inaccessible: Callable[[Path, OSError], None] | None
+) -> bool:
     if path is None:
         return False
     try:
-        return path.exists()
-    except OSError:
+        # Not Path.exists(), which hides a PermissionError on some Python versions.
+        path.stat()
+    except PermissionError as error:
+        if on_inaccessible is not None:
+            on_inaccessible(path, error)
         return False
+    except (OSError, ValueError):
+        return False
+    return True
 
 
 def _parse_entry(
@@ -120,8 +128,6 @@ def _parse_entry(
     operation: Operation,
     content_key: str,
     request_fingerprint: str,
-    require_markdown: bool,
-    require_json: bool,
 ) -> DedupeMatch | None:
     stripped = line.strip()
     if not stripped:
@@ -155,11 +161,6 @@ def _parse_entry(
         if model is not None and not isinstance(model, str):
             return None
     except (ValueError, TypeError, KeyError, OverflowError):
-        return None
-
-    if require_markdown and not _path_exists(markdown_path):
-        return None
-    if require_json and not _path_exists(json_path):
         return None
 
     return DedupeMatch(saved_at=saved_at, markdown=markdown_path, json=json_path, model=model)
@@ -227,11 +228,13 @@ class DedupeIndex:
         require_markdown: bool,
         require_json: bool,
         accept: Callable[[DedupeMatch], bool] = lambda match: True,
+        on_inaccessible: Callable[[Path, OSError], None] | None = None,
     ) -> DedupeMatch | None:
         """Return the most recent still-valid entry matching the given identity.
 
         The last entry that `accept` approves is the one returned. A rejected entry leaves
-        the older ones in play.
+        the older ones in play. An entry whose required file cannot be checked for lack of
+        permission counts as missing, and `on_inaccessible` learns of it.
         """
         try:
             # An invalid byte must spoil only its own line. Reading bytes is slower.
@@ -253,14 +256,16 @@ class DedupeIndex:
                     operation=operation,
                     content_key=content_key,
                     request_fingerprint=request_fingerprint,
-                    require_markdown=require_markdown,
-                    require_json=require_json,
                 )
                 if candidate is None:
                     continue
                 if now - candidate.saved_at > window:
                     continue
                 if best is not None and candidate.saved_at <= best.saved_at:
+                    continue
+                if require_markdown and not _path_exists(candidate.markdown, on_inaccessible):
+                    continue
+                if require_json and not _path_exists(candidate.json, on_inaccessible):
                     continue
                 if accept(candidate):
                     best = candidate

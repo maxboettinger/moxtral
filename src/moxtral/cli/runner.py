@@ -346,8 +346,13 @@ class _BatchRun(Generic[RequestT]):
     def _write_stdout(self, text: str) -> None:
         """Write to stdout. Ctrl-C during the write ends the stream there."""
         self._stdout_cut = True
-        with interruptible():
-            self._context.consoles.write_stdout(text)
+        try:
+            with interruptible():
+                self._context.consoles.write_stdout(text)
+        except KeyboardInterrupt:
+            # The cut-off rest stays buffered, and the flush at exit would wait for the reader.
+            self._context.consoles.discard_stdout()
+            raise
         self._stdout_cut = False
 
     def _report_failure(
@@ -436,6 +441,10 @@ class _BatchRun(Generic[RequestT]):
             markdown, contents = text, read
             return True
 
+        def note_inaccessible(path: Path, error: OSError) -> None:
+            nonlocal unreadable
+            unreadable = PersistenceError(f"Could not read saved result '{path}': {error}.")
+
         try:
             match = self._index().lookup(
                 operation=self._plan.operation,
@@ -445,6 +454,7 @@ class _BatchRun(Generic[RequestT]):
                 require_markdown=require_markdown,
                 require_json=require_json,
                 accept=can_replace_request,
+                on_inaccessible=None if self._options.output_dir is None else note_inaccessible,
             )
         except OSError as error:
             if not self._options.quiet:
