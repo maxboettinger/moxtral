@@ -563,3 +563,52 @@ def test_padded_markers_stay_linear() -> None:
     head = f'{{"Alice": "{_FIRST[:76]}", '
     for rest in ('"Sam": [' + pad, f'"Sam": [{pad}"x"]', f"{_FIRST[:76]}[{pad}" * 10):
         assert _FIRST[:76] not in echoes.clean_text(head + rest)
+
+
+_DOTTED_NOTES = {
+    "dots": "[... 12 more bytes]",
+    "glued": "[...12 more bytes]",
+    "char": "(… 12 more bytes)",
+    "wrap": "[...\n  12 more\nbytes ]",
+    "esc": r"\u005b... 12 more bytes\u005D",
+    "both": "[... truncated, 12 more bytes ...]",
+}
+
+
+@pytest.mark.parametrize("size", [32, 64, 96])
+@pytest.mark.parametrize("marker", _DOTTED_NOTES.values(), ids=_DOTTED_NOTES.keys())
+def test_dotted_note_before_a_suffix(marker: str, size: int) -> None:
+    for clip in (_FIRST, _RAMP):
+        echoes = ReferenceEchoes(dict.fromkeys(["Alias", "Sam"], clip))
+        text = clip[:76] + marker + clip[-size:]
+        assert echoes.clean_text(text) == "[REDACTED]"
+        assert echoes.clean_text(f"Got {text}, then we spoke.") == "Got [REDACTED], then we spoke."
+        pair = json.dumps({"Alias": text, "id": 7})
+        assert echoes.clean_text(pair) == '[REDACTED], "id": 7}'
+    # Separate dots and count notes still end a clip whose suffix follows.
+    for marker in ("...", "…", "[12 more bytes]", " [truncated] "):
+        assert echoes.clean_text(_RAMP[:76] + marker + _RAMP[-size:]) == "[REDACTED]"
+    speech = _RAMP[:76] + "[... 12 more bytes] were sent."
+    assert echoes.clean_text(speech) == speech.replace(_RAMP[:76], "[REDACTED]")
+
+
+@pytest.mark.parametrize("layers", [0, 1, 2])
+@pytest.mark.parametrize(
+    "value",
+    [
+        "12 more\nbytes were written.",
+        "12 more bytes were written.",
+        "[12 more bytes] arrived.",
+        "truncated the call early.",
+        "omitted nothing.",
+    ],
+    ids=["wrap", "line", "marked", "verb", "word"],
+)
+def test_speech_with_a_note_word_survives_a_known_name(value: str, layers: int) -> None:
+    echoes = ReferenceEchoes(dict.fromkeys(["Alias", "Sam"], _FIRST))
+    text = _nest(json.dumps({"Alias": _FIRST, "Sam": value, "id": 7}), layers)
+    expected = _nest(f'[REDACTED], "Sam": {json.dumps(value)}, "id": 7}}', layers)
+    assert echoes.clean_text(text) == expected
+    for marker in ("12 more\nbytes", "[truncated, 12 more bytes]", "(12 more\nbytes)"):
+        text = _nest(json.dumps({"Alias": _FIRST, "Sam": marker, "id": 7}), layers)
+        assert echoes.clean_text(text) == _nest('[REDACTED], "id": 7}', layers)

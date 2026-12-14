@@ -55,23 +55,28 @@ _HEADER = 16  # RIFF, size and WAVE
 _EVIDENCE = 4
 # Up to eight marks around a cut note, each with any whitespace after it. A line may wrap
 # between the words of a note, but a comma or a quote does not join them: [12,"bytes"].
-# A mark may be Unicode escaped, as in \u005b12 more bytes\u005d.
-_MARK = rf"(?:{_ESCAPE}u00(?i:2[1-9a-f]|3[a-f]|40|5[b-e]|60|7[b-e])|[^\w\s])"
+# A mark may be Unicode escaped, as in \u005b12 more bytes\u005d or \u2026.
+_MARK = rf"(?:{_ESCAPE}u(?:00(?i:2[1-9a-f]|3[a-f]|40|5[b-e]|60|7[b-e])|2026)|[^\w\s])"
 _MARKS = rf"{_SPACE}(?:{_MARK}{_SPACE}){{0,8}}"
 _NOTE = (
     rf"{_MARKS}(?:truncated|snip(?:ped)?|omitted|elided"
     rf"|\d+{_WHITE}++(?:more{_WHITE}++)?(?:chars?|characters|bytes))\b"
 )
+# One or more notes with their marks, as in [... truncated, 12 more bytes].
+_NOTES = rf"(?:{_NOTE})+{_MARKS}"
 _DOTS = rf"\.{{2,}}|…|{_ESCAPE}u2026"
 _OPEN, _CLOSE = ("|".join(map(_symbol, brackets)) for brackets in ("[(<", "])>"))
+# A whole note goes first, so [... 12 more bytes] is not cut after its dots.
 _ELISION = re.compile(
-    rf"{_SPACE}(?:(?:(?:{_OPEN}){_SPACE})?(?:{_DOTS})(?:{_SPACE}(?:{_CLOSE}))?|{_NOTE}{_MARKS})"
+    rf"{_SPACE}(?:{_NOTES}|(?:(?:{_OPEN}){_SPACE})?(?:{_DOTS})(?:{_SPACE}(?:{_CLOSE}))?)"
     rf"{_SPACE}"
 )
 # A marker such as [...] or [truncated] that stands in for a whole value, matched decoded.
 _MARKER = re.compile(rf"\[{_SPACE}(?:{_DOTS}|{_NOTE}(?:[^\w\s\]]{_SPACE}){{0,8}}){_SPACE}\]")
 # What may stand between a cut value and its closing quote.
 _TAIL = re.compile(rf"\W*|{_NOTE}.*", re.DOTALL)
+# Without clip bytes before it, the whole value must be a note: "12 more bytes were written."
+_OMISSION = re.compile(rf"\W*|{_NOTES}")
 _TAIL_LIMIT = 64
 _SPEECH = re.compile(rf"['\u2019]\w|[,;:.!?]?{_BLANK}++(?!{_NOTE})[\"'(“\u2018]?\w")
 _SURROGATES = re.compile(r"[\ud800-\udbff][\udc00-\udfff]")
@@ -351,7 +356,8 @@ class ReferenceEchoes:
             rests = (clip[size:_EVIDENCE] for clip in self.clips.values())
             short = _shared_start(tail, rests)
         quote, close = _char(text, offsets[-1], depth)
-        if quote == '"' and _TAIL.fullmatch(tail[short:]):
+        rest = _TAIL if size >= _EVIDENCE else _OMISSION
+        if quote == '"' and rest.fullmatch(tail[short:]):
             return close, close
         if size >= _EVIDENCE:
             return self._cut_end(text, end, "")
