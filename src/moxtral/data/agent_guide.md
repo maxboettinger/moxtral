@@ -79,6 +79,10 @@ Voxtral 3 models (default) allow `--language` with `--timestamps segment`, rejec
 models (`voxtral-mini-latest`, `voxtral-mini-2602`) reject `--language` with
 `--timestamps`.
 
+Shared options: `--json`, `--stdout`, `--quiet`, `--no-save`, `--dry-run`,
+`--output-dir DIR`, `--format md|json|both` (saved files), `--timeout SECONDS`,
+`--retries N` (default 3; 0 disables), `--force`, `--dedupe-window DAYS`.
+
 ## Structured extraction and block scores
 
     moxtral ocr --json --quiet --document-schema invoice.schema.json invoice.pdf
@@ -107,10 +111,6 @@ prompt. The extracted values are saved like any other result.
 `envelope.response.pages[].blocks[].confidence_scores` has
 `average_content_confidence_score`, `minimum_content_confidence_score` (`null`
 for a block without text) and `block_type_confidence_score`.
-
-Shared options: `--json`, `--stdout`, `--quiet`, `--no-save`, `--dry-run`,
-`--output-dir DIR`, `--format md|json|both` (saved files), `--timeout SECONDS`,
-`--retries N` (default 3; 0 disables), `--force`, `--dedupe-window DAYS`.
 
 ## --json NDJSON contract (stable, schema_version 2)
 
