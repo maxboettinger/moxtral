@@ -1029,7 +1029,11 @@ def test_speaker_cli_keeps_private_data_out_of_output(
                     }
                 ],
                 "speaker_references": clips,
-                "extra": [{"speaker_references": clips}, {clips["Unmatched"]: "config-secret"}],
+                "extra": [
+                    {"speaker_references": clips},
+                    {clips["Unmatched"]: "config-secret"},
+                    {"Unmatched": clips["Unmatched"][:64] + " (truncated)", "id": 7},
+                ],
             },
         )
 
@@ -1078,7 +1082,7 @@ def test_speaker_cli_keeps_private_data_out_of_output(
         assert envelope["schema_version"] == 1
         assert "Ada" not in json.dumps(envelope["request"])
         assert len(envelope["request"]["speaker_references_sha256"]) == 64
-        assert envelope["response"]["extra"] == [{}, {"[REDACTED]": "[REDACTED]"}]
+        assert envelope["response"]["extra"] == [{}, {"[REDACTED]": "[REDACTED]"}, {"id": 7}]
         assert envelope["response"]["segments"][0]["speaker_id"] == "Ada"
         assert "Ada:** Hi [REDACTED]" in saved
         index = (harness.output_root / "index.ndjson").read_text("utf-8")

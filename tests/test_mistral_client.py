@@ -1447,21 +1447,106 @@ def test_wrapped_clips_and_incomplete_maps_are_private(tmp_path: Path, case: str
 
 
 def test_speaker_named_text_preserves_speech_after_a_clip_fragment(tmp_path: Path) -> None:
+    segment = {**_segment("text", 0), "text": _ALICE_CLIP[:64] + " then more."}
+
     def handle(request: httpx2.Request) -> httpx2.Response:
         return httpx2.Response(
             200,
             json=_speaker_payload(
                 text=f"{_ALICE_CLIP[:64]} then speech.",
-                segments=[_segment("text", 0)],
-                extra={"text": _ALICE_CLIP[:64]},
+                segments=[segment],
+                extra=[
+                    {"text": _ALICE_CLIP[:64]},
+                    {"text": _ALICE_CLIP[:64] + " (truncated)", "id": 7},
+                    {"text": "ordinary", "other": _ALICE_CLIP[:64] + " (truncated)"},
+                    json.dumps({"text": _ALICE_CLIP[:64] + " (truncated)"}),
+                ],
             ),
         )
 
     references = (SpeakerReference("text", _ALICE_WAV),)
     result = _transport_gateway(handle).transcribe(_speaker_request(tmp_path, references))
     assert result == _speaker_payload(
-        text="[REDACTED] then speech.", segments=[_segment("text", 0)], extra={}
+        text="[REDACTED] then speech.",
+        segments=[{**segment, "text": "[REDACTED] then more."}],
+        extra=[
+            {},
+            {"id": 7},
+            {"text": "ordinary", "other": "[REDACTED] (truncated)"},
+            "[REDACTED]",
+        ],
     )
+
+
+@pytest.mark.parametrize(
+    "fold", ["\r\n  ", "\n\t", r"\n  ", r"\r\n\t"], ids=["crlf", "tab", "esc", "both"]
+)
+def test_folded_clip_ends_before_speech(tmp_path: Path, fold: str) -> None:
+    wav = wav_bytes(fill=0)
+    encoded = base64.b64encode(wav).decode()
+    assert encoded[80] == "A"
+    wrapped = fold.join([encoded[:7], encoded[7:70], encoded[70:80]])
+    speech = fold + "A caller speaks."
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(
+            200,
+            json=_speaker_payload(
+                text=f"Before {wrapped}{speech}",
+                extra=[
+                    f"{encoded[:80]}\nA caller speaks.",
+                    f"{wrapped}{fold}{encoded[80:]} then more.",
+                    f"{wrapped}{fold}{encoded[80:156]}\nAfter this.",
+                    f"{wrapped}{fold}{encoded[80:156]} then speech.",
+                ],
+            ),
+        )
+
+    references = (SpeakerReference("X", wav),)
+    result = _transport_gateway(handle).transcribe(_speaker_request(tmp_path, references))
+    assert result == _speaker_payload(
+        text="Before [REDACTED]" + speech,
+        extra=[
+            "[REDACTED]\nA caller speaks.",
+            "[REDACTED] then more.",
+            "[REDACTED]\nAfter this.",
+            "[REDACTED] then speech.",
+        ],
+    )
+
+
+def test_serialized_echo_preserves_unrelated_fields(tmp_path: Path) -> None:
+    hidden = 'Jörg "{青}"'
+    references = (SpeakerReference(hidden, _SAM_WAV),)
+    mixed = {"id": 7, hidden: _SAM_CLIP[:64] + " (truncated)", "status": "ok"}
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        echo = json.dumps(json.dumps(mixed, ensure_ascii=False))
+        return httpx2.Response(200, json=_speaker_payload(extra=[echo]))
+
+    result = _transport_gateway(handle).transcribe(_speaker_request(tmp_path, references))
+    assert result["extra"] == [r'"{\"id\": 7, [REDACTED], \"status\": \"ok\"}"']
+
+
+@pytest.mark.parametrize("case", ["plain", "quoted", "escaped"])
+def test_map_cut_at_second_reference(tmp_path: Path, case: str) -> None:
+    hidden = 'Jörg "{青}"'
+    references = (_REFERENCES[0], SpeakerReference(hidden, _SAM_WAV))
+    first = '{"Alice": "' + _ALICE_CLIP[:80] + '",\n  '
+    second = json.dumps(hidden) + ': "' + _SAM_CLIP[:20]
+    if case == "escaped":
+        first = json.dumps(first)[:-1]
+        second = json.dumps(second)[1:-1]
+    cuts = [first + second[:i] for i in range(len(second) + 1)]
+    if case == "quoted":
+        cuts = [json.dumps(partial) for partial in cuts]
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        echoes = [f"Before {echo}\nAfter this." for echo in cuts]
+        return httpx2.Response(200, json=_speaker_payload(extra=echoes))
+
+    result = _transport_gateway(handle).transcribe(_speaker_request(tmp_path, references))
+    assert result["extra"] == ["Before [REDACTED]\nAfter this."] * len(cuts)
 
 
 def test_redacted_keys_stay_distinct_without_growing_with_each_collision(tmp_path: Path) -> None:

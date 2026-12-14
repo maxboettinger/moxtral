@@ -5,7 +5,6 @@ import json
 import logging
 import math
 import mimetypes
-import re
 import warnings
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager
@@ -22,6 +21,7 @@ from mistralai.extra.observability import configure_telemetry
 from opentelemetry.trace import NoOpTracerProvider
 from pydantic import ValidationError
 
+from moxtral._reference_echoes import ReferenceEchoes
 from moxtral.errors import translate_private_exception
 from moxtral.formatters import has_renderable_segments
 from moxtral.models import (
@@ -198,40 +198,6 @@ def _suppressed_diagnostics() -> Generator[None]:
             logging.disable(previous)
 
 
-_JSON_NAME = r'"(?:[^"\\]++|\\.)*+"'
-_QUOTED_JSON_NAME = r'\\"(?:[^"\\]++|\\\\(?:\\\\|\\"|[^"\\]))*+\\"'
-_BASE64_PLAIN = str.maketrans("-_", "+/", "\\")
-_BASE64_SYMBOLS = {"+": "[+-]", "/": r"\\{0,2}[/_]"}
-_BREAK = r"(?:[\r\n]|\\{1,2}[rn])"
-_BASE64_LINE = r"(?:[A-Za-z0-9+/_-]++|\\{1,2}/)*+={0,2}"
-_CONTINUATION = re.compile(rf"{_BREAK}++({_BASE64_LINE})")
-_HEADER_LENGTH = 16
-
-
-def _strip_continuations(text: str, token: re.Pattern[str], clips: Mapping[str, str]) -> str:
-    """Keep the first line for redaction. Only consume lines that continue this clip."""
-    if not any(br in text for br in ("\n", "\r", r"\n", r"\r")):
-        return text
-    parts: list[str] = []
-    start = end = 0
-    while match := token.search(text, end):
-        end = match.end()
-        offset = _HEADER_LENGTH + len(match[1].translate(_BASE64_PLAIN))
-        while line := _CONTINUATION.match(text, end):
-            chunk = line[1].translate(_BASE64_PLAIN)
-            if not chunk or not any(clip.startswith(chunk, offset) for clip in clips.values()):
-                break
-            offset += len(chunk)
-            end = line.end()
-        if end > match.end():
-            parts.append(text[start : match.end()])
-            start = end
-    if not parts:
-        return text
-    parts.append(text[start:])
-    return "".join(parts)
-
-
 def _without_references(
     response: Mapping[str, JSONValue], clips: Mapping[str, str]
 ) -> dict[str, JSONValue]:
@@ -239,51 +205,43 @@ def _without_references(
 
     Names outside such a map stay, because the transcript labels its segments with them.
     """
-    # The first 16 base64 characters encode RIFF, the file size and WAVE. Match the rest
-    # of that token even if truncated, without copying or scanning each clip per segment.
-    prefixes = {clip[:_HEADER_LENGTH] for clip in clips.values()}
-    alternatives = "|".join(
-        rf"{_BREAK}*+".join(_BASE64_SYMBOLS.get(c, c) for c in prefix) for prefix in prefixes
-    )
-    token = re.compile(rf"(?:{alternatives})({_BASE64_LINE})")
-    # A quoted JSON map escapes its delimiters too. A truncated one can end mid-value.
-    name = rf"(?:{_JSON_NAME}|{_QUOTED_JSON_NAME})"
-    space = r"(?:\s|\\{1,2}[rnt])*+"
-    clip_value = re.compile(rf"{token.pattern}(?:\.\.\.|…)?")
-    pair = rf'{name}{space}:{space}\\?"{clip_value.pattern}(?:{space}\\?")?'
-    reference_map = rf'"?\{{{space}{pair}(?:{space},{space}{pair})*+(?:{space}\}}"?)?'
-    echo = re.compile(rf"{reference_map}|{token.pattern}")
+    echoes = ReferenceEchoes(clips)
 
-    def clean_text(text: str) -> str:
-        return echo.sub("[REDACTED]", _strip_continuations(text, token, clips))
-
-    def clean(value: JSONValue) -> JSONValue:
+    def clean(value: JSONValue, *, segment: bool = False) -> JSONValue:
         if isinstance(value, str):
-            return clean_text(value)
+            return echoes.clean_text(value)
         if isinstance(value, dict):
-            return clean_mapping(value)
+            return clean_mapping(value, segment=segment)
         if isinstance(value, list):
             return [clean(item) for item in value]
         return value
 
-    def clean_mapping(mapping: Mapping[str, JSONValue]) -> dict[str, JSONValue]:
+    def clean_mapping(
+        mapping: Mapping[str, JSONValue], *, segment: bool = False
+    ) -> dict[str, JSONValue]:
         cleaned: dict[str, JSONValue] = {}
         collisions: dict[str, int] = {}
         for key, value in mapping.items():
             if key == "speaker_references":
                 continue
+            transcript = (mapping is response and key == "text") or (
+                segment and key in {"text", "speaker_id", "speaker"}
+            )
             if (
                 key in clips
                 and isinstance(value, str)
-                and clip_value.fullmatch(_strip_continuations(value.strip(), token, clips))
+                and echoes.is_entry(value, transcript=transcript)
             ):
                 continue
-            base = safe_key = clean_text(key)
+            base = safe_key = echoes.clean_text(key)
             while safe_key in cleaned:
                 number = collisions.get(base, 0) + 1
                 collisions[base] = number
                 safe_key = f"{base}#" if number == 1 else f"{base}#{number}"
-            cleaned[safe_key] = clean(value)
+            if mapping is response and key == "segments" and isinstance(value, list):
+                cleaned[safe_key] = [clean(item, segment=True) for item in value]
+            else:
+                cleaned[safe_key] = clean(value)
         return cleaned
 
     return clean_mapping(response)
