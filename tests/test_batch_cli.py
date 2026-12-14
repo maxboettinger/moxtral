@@ -14,7 +14,15 @@ from typing import Any, cast
 
 import pytest
 from click.testing import _NamedTextIOWrapper
-from conftest import CommandName, FakeSdkError, Harness, make_audio, make_pdf, parse_ndjson
+from conftest import (
+    CommandName,
+    FakeSdkError,
+    Harness,
+    make_audio,
+    make_pdf,
+    make_wav,
+    parse_ndjson,
+)
 
 import moxtral.cli.runner as runner
 from moxtral.config import ConfigStore
@@ -242,9 +250,28 @@ def test_damaged_index_line_does_not_hide_the_other_entries(
     assert len(harness.gateway.requests) == 1
 
 
+_batch_modes = pytest.mark.parametrize(
+    ("operation", "named"),
+    [("ocr", False), ("transcribe", False), ("transcribe", True)],
+    ids=["ocr", "transcribe", "named"],
+)
+
+
+@pytest.fixture
+def speaker_flags(named: bool, tmp_path: Path) -> tuple[str, ...]:
+    if named:
+        return "--speaker", f"Ada={make_wav(tmp_path)}"
+    return ()
+
+
 @pytest.mark.parametrize("flag", ["--stdout", "--json"])
+@_batch_modes
 def test_failed_stdout_does_not_repeat_paid_request(
-    harness: Harness, make_source: SourceFactory, monkeypatch: pytest.MonkeyPatch, flag: str
+    speaker_flags: tuple[str, ...],
+    harness: Harness,
+    make_source: SourceFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    flag: str,
 ) -> None:
     source = make_source("sample")
 
@@ -253,10 +280,10 @@ def test_failed_stdout_does_not_repeat_paid_request(
 
     with monkeypatch.context() as patch:
         patch.setattr(ConsoleBundle, "write_stdout", fail_write)
-        first = harness.invoke(str(source), flag)
+        first = harness.invoke(*speaker_flags, str(source), flag)
 
     assert isinstance(first.exception, BrokenPipeError)
-    second = harness.invoke(str(source), flag)
+    second = harness.invoke(*speaker_flags, str(source), flag)
     assert second.exit_code == 0
     assert "Skipping duplicate:" in second.stderr
     assert len(harness.gateway.requests) == 1
@@ -1305,7 +1332,9 @@ def _assert_summary_matches_records(
     [(ResultStore, "save"), (DedupeIndex, "record")],
     ids=["save", "index"],
 )
+@_batch_modes
 def test_ctrl_c_after_the_paid_call_still_saves_and_indexes_the_result(
+    speaker_flags: tuple[str, ...],
     harness: Harness,
     make_source: SourceFactory,
     monkeypatch: pytest.MonkeyPatch,
@@ -1315,7 +1344,7 @@ def test_ctrl_c_after_the_paid_call_still_saves_and_indexes_the_result(
     owner, name = target
     with monkeypatch.context() as patch:
         patch.setattr(owner, name, _ctrl_c_then(getattr(owner, name)))
-        result = harness.invoke(str(paid), str(later), "--json")
+        result = harness.invoke(*speaker_flags, str(paid), str(later), "--json")
 
     assert result.exit_code == 130
     records = parse_ndjson(result.stdout)
@@ -1326,19 +1355,23 @@ def test_ctrl_c_after_the_paid_call_still_saves_and_indexes_the_result(
         _summary(succeeded=1, not_processed=1),
     ]
     assert [request.source.path for request in harness.gateway.requests] == [paid]
-    rerun = harness.invoke(str(paid))
+    rerun = harness.invoke(*speaker_flags, str(paid))
     assert "Skipping duplicate:" in rerun.stderr
     assert len(harness.gateway.requests) == 1
 
 
+@_batch_modes
 def test_ctrl_c_during_the_paid_call_stops_the_run_at_once(
-    harness: Harness, make_source: SourceFactory, monkeypatch: pytest.MonkeyPatch
+    speaker_flags: tuple[str, ...],
+    harness: Harness,
+    make_source: SourceFactory,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     running, later = make_source("running"), make_source("later")
     respond = harness.gateway._respond
     monkeypatch.setattr(harness.gateway, "_respond", _ctrl_c_then(respond))
 
-    result = harness.invoke(str(running), str(later), "--json")
+    result = harness.invoke(*speaker_flags, str(running), str(later), "--json")
 
     assert result.exit_code == 130
     assert harness.gateway.requests == []

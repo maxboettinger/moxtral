@@ -6,6 +6,11 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `transcribe --speaker NAME=FILE` sends up to eight local PCM WAV clips to
+  Mistral to label speakers in local recordings on Voxtral Mini and Small 3.
+
 ### Changed
 
 - Require `mistralai>=3.11.0,<4` and replace HTTPX with `httpx2>=2.13.0,<3`.

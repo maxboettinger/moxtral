@@ -1,6 +1,7 @@
 import errno
 import json
 import os
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -8,6 +9,7 @@ import pytest
 
 from moxtral import storage
 from moxtral.errors import PersistenceError
+from moxtral.formatters import format_transcription_markdown
 from moxtral.models import (
     ApiResult,
     InputSource,
@@ -653,3 +655,22 @@ def test_copy_with_a_collision_suffix_fits_a_long_saved_name(tmp_path: Path) -> 
         assert "Z-1-" in path.name
         assert path.name.removesuffix(path.suffix).endswith(".pdf")
     assert copies.markdown.read_text(encoding="utf-8") == "saved"
+
+
+def test_speaker_label_escapes_only_in_saved_markdown(tmp_path: Path) -> None:
+    result = replace(
+        make_result(
+            Operation.TRANSCRIPTION,
+            filename="call.mp3",
+            response={"segments": [{"start": 0, "end": 1, "text": "Hi", "speaker_id": "*Li*"}]},
+        ),
+        request_metadata={"speaker_references_sha256": "a" * 64},
+    )
+    saved = ResultStore(tmp_path).save(
+        result, format_transcription_markdown(result), OutputFormat.BOTH
+    )
+    assert saved.markdown and saved.json
+    assert r"\*Li\*:** Hi" in saved.markdown.read_text("utf-8")
+    envelope = json.loads(saved.json.read_text("utf-8"))
+    assert envelope["request"] == result.request_metadata
+    assert envelope["response"]["segments"][0]["speaker_id"] == "*Li*"

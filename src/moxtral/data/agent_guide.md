@@ -46,7 +46,7 @@ ignores config errors.
     moxtral [ROOT_OPTIONS] ocr [OPTIONS] SOURCE...
     moxtral [ROOT_OPTIONS] transcribe [OPTIONS] SOURCE...
 
-`SOURCE...` mixes local paths and HTTP(S) URLs. Empty local files fail before
+`SOURCE...` mixes local paths and HTTP(S) URLs unless you use `--speaker`. Empty local files fail before
 upload. Per-source failures do not stop later sources, but a setup failure
 aborts the batch with exit 3. A bad option value is a usage error: it fails once
 before any source, with exit 2 and no NDJSON.
@@ -67,7 +67,7 @@ every named file stay redacted). `--version` goes before it.
 `--model` (default `mistral-ocr-latest`), `--document-schema FILE`,
 `--image-schema FILE`, `--document-prompt TEXT` (requires `--document-schema`).
 
-`transcribe` options: `--diarize`, `--timestamps segment|word` (repeatable),
+`transcribe` options: `--speaker NAME=FILE` (repeatable), `--diarize`, `--timestamps segment|word` (repeatable),
 `--language CODE`, `--temperature FLOAT`, `--context-bias TEXT` (repeatable),
 `--context-bias-file FILE` (one entry per line), `--model` (default `voxtral-mini-transcribe-3`).
 Context bias entries can be terms or sentences. Voxtral 3 has no entry limit, but
@@ -82,6 +82,48 @@ models (`voxtral-mini-latest`, `voxtral-mini-2602`) reject `--language` with
 Shared options: `--json`, `--stdout`, `--quiet`, `--no-save`, `--dry-run`,
 `--output-dir DIR`, `--format md|json|both` (saved files), `--timeout SECONDS`,
 `--retries N` (default 3; 0 disables), `--force`, `--dedupe-window DAYS`.
+
+## Named speakers in local recordings
+
+Use only audio you have permission to share. Each paid call sends the recording,
+names and base64 clips inline to Mistral. Names and paths can appear in shell history
+and process arguments. Consider aliases. A match does not verify identity.
+Both Voxtral models are in Public Preview and excluded from
+[zero data retention](https://docs.mistral.ai/admin/monitor-comply/zero-data-retention).
+Mistral's [privacy policy](https://legal.mistral.ai/terms/privacy-policy/) describes
+30 rolling days of API abuse monitoring by default, with exceptions. Mini and Small
+list at $0.21 and $0.24 per recorded hour respectively. Reference billing is
+unspecified. Offline tests cover the request format. Live acceptance and matching
+accuracy remain unverified.
+
+Use local recordings only. Repeat `--speaker NAME=FILE` up to eight times.
+Give each clip a unique, case-sensitive name. Spaces and Unicode work. The CLI
+trims names, reserves `speaker_<digits>` for anonymous labels and splits at the
+first equals sign. Each file must be a local uncompressed PCM WAV of 3 to 15
+seconds inclusive, up to 8 MiB. Choose one voice with at least 85% speech.
+The CLI checks the file and duration but cannot detect speech or enforce
+Mistral's limit of ten speakers in the recording.
+
+Use `voxtral-mini-transcribe-3` or `voxtral-small-transcribe-3`, or replace
+the final `-3` with `-3-0` or `-latest`. The option enables diarization and
+segment timestamps. Language and context bias work with it. Word timestamps
+and URL sources fail before the batch starts.
+
+    moxtral transcribe --dry-run --json --speaker Alice=alice.wav call.mp3
+    moxtral transcribe --json --speaker Alice=alice.wav --speaker "Sam Lee=sam.wav" call.mp3
+
+Every recording in the command uses the same clips. The CLI reads them once,
+strips WAV metadata and keeps no voice profiles. It suppresses SDK debug logging
+and Python warnings during reference calls, even with `--debug` and `MISTRAL_DEBUG=1`.
+Request metadata adds only `speaker_references_sha256` for the references.
+Changing a name, audio sample or pairing changes the digest. Moving a clip,
+editing WAV tags or reordering flags preserves it. A keyless `--dry-run` validates
+the clips and checks for duplicates without saving or sending anything.
+
+Read returned labels in `envelope.response.segments[].speaker_id`. Anonymous
+labels are valid. Missing labels or unusable segments trigger one warning per
+result unless quiet. Invalid segment times make Markdown fall back to the full
+text. The usual save and duplicate rules still apply.
 
 ## Structured extraction and block scores
 
@@ -221,7 +263,6 @@ OCR bills per page: restrict with `--pages`, and avoid `--include-images`,
 with `--dry-run --json` (no network, no key; also reports would-be
 duplicate skips).
 
-Transient failures that fail fast (HTTP 429/5xx, refused connections) are
-retried with exponential backoff (`--retries`, default 3). Slow failures
-(e.g. timeouts) exhaust the retry budget and are not retried — but a
-request that never succeeded is never billed.
+The SDK retries transient failures such as HTTP 429/5xx and refused connections
+with exponential backoff (`--retries`, default 3). Slow failures can exhaust the
+retry budget. A timeout does not tell you whether Mistral processed the request.

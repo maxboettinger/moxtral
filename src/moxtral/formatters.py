@@ -183,7 +183,20 @@ def format_ocr_markdown(result: ApiResult) -> str:
     return "\n\n".join(sections) + "\n"
 
 
-def _segment_line(value: object) -> str | None:
+_LABEL_ESCAPES = str.maketrans({char: "\\" + char for char in "\\`*_{}[]()#+-.!|<>~&$^="})
+
+
+def _speaker_label(segment: Mapping[str, object]) -> str | None:
+    for key in ("speaker_id", "speaker"):
+        value = _string(segment.get(key))
+        if value is not None:
+            label = " ".join(sanitize_terminal_text(value).splitlines()).strip()
+            if label:
+                return label
+    return None
+
+
+def _segment_parts(value: object, *, named: bool) -> tuple[str, str | None, str] | None:
     if not isinstance(value, Mapping):
         return None
     segment = cast(Mapping[str, object], value)
@@ -200,24 +213,42 @@ def _segment_line(value: object) -> str | None:
     if cast(float, end) < cast(float, start):
         return None
 
-    speaker_value = segment.get("speaker", segment.get("speaker_id"))
-    speaker = _string(speaker_value)
-    speaker_text = f" {speaker}" if speaker is not None else ""
-    return f"**[{start_text}{_TIMESTAMP_SEPARATOR}{end_text}]{speaker_text}:** {text}"
+    if named:
+        speaker = _speaker_label(segment)
+    else:
+        speaker = _string(segment.get("speaker", segment.get("speaker_id")))
+    return f"[{start_text}{_TIMESTAMP_SEPARATOR}{end_text}]", speaker, text
+
+
+def has_labeled_segments(response: JSONMapping) -> bool:
+    """Check the same segments and times that Markdown can render."""
+    segments = response.get("segments")
+    if not isinstance(segments, list) or not segments:
+        return False
+    for segment in segments:
+        parts = _segment_parts(segment, named=True)
+        if parts is None or parts[1] is None:
+            return False
+    return True
 
 
 def format_transcription_markdown(result: ApiResult) -> str:
     """Render a transcription API result as deterministic Markdown."""
     sections = [_provenance(result, "Transcription Result")]
+    named = "speaker_references_sha256" in result.request_metadata
     segments = result.response.get("segments")
     lines: list[str] = []
     if isinstance(segments, list):
         for segment in segments:
-            line = _segment_line(segment)
-            if line is None:
+            parts = _segment_parts(segment, named=named)
+            if parts is None:
                 lines = []
                 break
-            lines.append(line)
+            times, speaker, text = parts
+            if named and speaker is not None and not re.fullmatch(r"speaker_[0-9]+", speaker):
+                speaker = speaker.translate(_LABEL_ESCAPES)
+            speaker_text = f" {speaker}" if speaker is not None else ""
+            lines.append(f"**{times}{speaker_text}:** {text}")
     if lines:
         sections.append("\n\n".join(lines))
     else:

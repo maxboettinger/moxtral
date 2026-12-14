@@ -70,3 +70,11 @@ def test_agent_guide_documents_every_long_option_of_every_command() -> None:
 
     missing = sorted(_long_options(cli) - documented - {"--help"})
     assert not missing, f"Options missing from agent guide: {missing}"
+
+
+def test_speaker_guide_explains_privacy_before_use() -> None:
+    guide = CliRunner().invoke(cli, ["agent"]).stdout
+    assert "--speaker NAME=FILE" in guide
+    assert "speaker_references_sha256" in guide
+    for term in ("Public Preview", "zero data retention", "30 rolling days", "shell history"):
+        assert guide.index(term) < guide.index("--speaker Alice=")
