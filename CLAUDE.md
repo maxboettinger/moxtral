@@ -52,6 +52,7 @@ Strict layering, dependencies point inward. The request flow:
 | `mistral_client.py` | `MistralGateway`: the only place that touches `mistralai`, imported lazily inside `create_gateway` so non-API commands skip the SDK import cost. |
 | `config.py` | `ConfigStore`: typed TOML, atomic writes, shared `create_private_directories` (`0700` on the moxtral home from first write, `0600` files). `MOXTRAL_HOME`, if set and not blank, replaces `~/.moxtral` for config, results, and index; `--config` overrides the config path alone. |
 | `sources.py` | Resolves a source string to a local-file or URL `InputSource` (rejects empty local files). |
+| `speakers.py` | Validates local speaker clips and rebuilds immutable PCM WAVs without ancillary metadata. |
 | `formatters.py` | Result to Markdown, JSON envelopes, and `--json` NDJSON records. |
 | `storage.py` | `ResultStore`: collision-safe atomic saves to `~/.moxtral/{ocr,transcriptions}/` (private `0700` dirs, `0600` files); `prepare` checks the directory before a paid call, `copy` puts a skipped duplicate's files into `--output-dir`. |
 | `dedupe.py` | `DedupeIndex`: content-addressed duplicate detection; NDJSON index under `~/.moxtral`. |
@@ -142,6 +143,19 @@ text (the request stays immutable), and the metadata holds only SHA-256 digests 
 schema and prompt. Option files (schemas, `--context-bias-file`) are read by
 `read_option_file` (`cli/common.py`). `BatchPlan.result_warning` names what is
 missing from a paid result that is still saved and indexed; `--quiet` hides it.
+
+## Speaker references
+
+With `--speaker`, check every recording with `require_local_path` before the
+runner can echo a signed URL, even in a `not_processed` record. Keep filesystem
+checks for recordings in the runner. Use `read_speakers` once per invocation.
+Only `speaker_references_sha256` enters request metadata, and only on reference
+requests. Preserve the digest of the name-to-clip mapping across retries.
+
+The gateway sends clips inline and suppresses SDK debug logging and Python
+warnings during reference calls. Keep error bodies, reference maps and encoded
+clips out of diagnostics and results. Test with synthetic PCM and HTTPX2
+`MockTransport`. Offline checks cannot establish live recognition or billing.
 
 ## Notes
 

@@ -117,16 +117,42 @@ def _resolve_local(value: str, purpose: Operation) -> InputSource:
     )
 
 
+def _split_source(value: str) -> SplitResult | None:
+    """Split a source into its URL parts, or return None for a Windows drive path.
+
+    Raises ValueError for a malformed URL. A drive letter would otherwise parse as a scheme.
+    """
+    if _WINDOWS_DRIVE_PATH.match(value) is not None:
+        return None
+    return urlsplit(value)
+
+
+def require_local_path(value: str) -> None:
+    """Raise InputError unless `value` is a local path. No message repeats the value.
+
+    Callers add the option and position. A URL, a scheme and a malformed URL are all refused,
+    because a signed URL would otherwise reach a place that prints or stores it.
+    """
+    if not value:
+        raise InputError("path is empty.")
+    try:
+        parsed = _split_source(value)
+    except ValueError:
+        raise InputError("path must be a local file path, not a URL.") from None
+    if parsed is not None and parsed.scheme:
+        raise InputError("path must be a local file path, not a URL.")
+
+
 def resolve_source(value: str, purpose: Operation) -> InputSource:
     if not value:
         raise InputError("source is empty")
-    if _WINDOWS_DRIVE_PATH.match(value) is not None:
-        return _resolve_local(value, purpose)
 
     try:
-        parsed = urlsplit(value)
+        parsed = _split_source(value)
     except ValueError as error:
         raise InputError(f"source URL is invalid: {error}") from error
+    if parsed is None:
+        return _resolve_local(value, purpose)
 
     scheme = parsed.scheme.casefold()
     if scheme in {"http", "https"}:

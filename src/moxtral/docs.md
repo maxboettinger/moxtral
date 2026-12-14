@@ -63,6 +63,14 @@ saved options. Annotation schemas and the prompt appear there only as SHA-256
 digests, and only when used, so that requests without them keep their
 fingerprint.
 
+[`speakers.py`](speakers.py) checks names, file sizes, PCM WAV structure and
+duration before rebuilding the clips without ancillary chunks. Each frozen
+`SpeakerReference` holds a name and clean WAV bytes. Both stay out of its repr.
+For the recorded Voxtral 3 models, references imply diarization and segment
+timestamps. Only these requests add `speaker_references_sha256`, the SHA-256
+digest of a compact, sorted ASCII JSON map of names to clean WAV SHA-256 digests.
+This keeps file paths and names out of the request metadata and the index.
+
 `sources.py` resolves each raw argument into an `InputSource` for a given
 `Operation`: Windows drive paths and scheme-less values become local files
 (validated as readable, non-empty regular files); `http`/`https` values become
@@ -83,8 +91,22 @@ attempt count into the SDK's time-budgeted exponential-backoff
 `RetryConfig`/`BackoffStrategy` (there's no attempt-count knob, only a
 `max_elapsed_time` budget), returning `None` — and omitting the `retries` kwarg
 entirely — when the request's `retries` is `0`. Retries cover HTTP 429/5xx and
-connection/timeout failures and only add latency: a call that never succeeds is
-never billed.
+connection and timeout failures.
+
+For reference calls the gateway encodes the clips as base64 in one multipart
+field. It sets a no-op tracer on each reference client, even when the SDK uses
+global telemetry by default. It serializes reference calls because it suppresses
+logging and Python warnings across the process until the call ends.
+
+If only the segments fail SDK validation on HTTP 200, the gateway validates
+the other fields with the SDK and requires nonblank transcript text. It keeps
+the original JSON for saving and duplicate detection without another request.
+Both response paths remove echoed reference maps and redact encoded clips in
+keys and values. The filter recognizes standard and URL-safe base64 tokens
+starting with the 16 characters that encode the clip's RIFF header.
+Other errors retain only safe categories and status codes.
+Markdown prefers `speaker_id` and escapes label punctuation in reference mode.
+The response keeps the original labels.
 
 `formatters.py` deterministically renders `ApiResult` to Markdown (provenance
 header + per-page or per-segment content, plus fenced annotation blocks), builds
@@ -171,7 +193,8 @@ Several invariants are enforced structurally across this package:
   failing the run. `--no-save` runs never write to it.
 - **Error translation** in `errors.py` maps SDK/network/HTTP failures to concise
   domain messages (`ApiError`, `ConfigError`, `InputError`, `PersistenceError`)
-  without leaking untrusted exception text, unless `--debug` is set.
+  without leaking untrusted exception text. With `--debug`, reference calls
+  still omit the original SDK error and its chain.
 - **SDK types stay confined to `mistral_client.py`**: the `retries` field is a
   plain `int` everywhere else in the codebase (models, services, CLI); only
   `mistral_client.py` translates it into the SDK's `RetryConfig`/

@@ -56,11 +56,20 @@ request options once with `validate_options()` (the `*_request_factory` from
 `models.py`; a bad value is a `click.UsageError`, exit 2, before any source and
 with no NDJSON), and hands off to `run_batch()` in `runner.py` with a
 `BatchPlan` (operation, request builder,
-service/store factories, markdown formatter, and for OCR a `result_warning` for
-a missing or invalid annotation, which `--quiet` hides) plus `OutputOptions` and
+service/store factories, Markdown formatter and an optional `result_warning`
+which `--quiet` hides) plus `OutputOptions` and
 `DedupeOptions` from `build_batch_options()`. The actual retry behavior against
 the API lives in [`mistral_client.py`](../mistral_client.py), not here; this
 layer only carries the `--retries` count through.
+
+`transcribe --speaker NAME=FILE` checks all recording arguments with
+`require_local_path` before the batch can print or save a URL. Filesystem
+failures for individual recordings still belong to the runner. The command
+calls [`read_speakers`](../speakers.py) once and passes the immutable clips
+to the request factory. Dry runs validate them without loading the SDK.
+The warning callback uses the Markdown segment checks to flag missing labels
+or unusable segments once per result. Anonymous labels count as valid. The
+runner still saves and indexes the result unless saving is disabled.
 
 `agent.py` defines the `agent` command, printing `data/agent_guide.md` by
 default or `schema.record_schema()` when `--schema` is passed.

@@ -64,6 +64,36 @@ A schema file holds a bare JSON Schema of an object. Annotated pages cost more.
 {"type": "object", "properties": {"total": {"type": "number"}}, "required": ["total"]}
 ```
 
+## Named speakers in recordings
+
+Use only recordings and voice clips you have permission to share. Each API
+call sends the names and clips inline with the recording to Mistral. Shell
+history and process arguments can reveal the names and paths. Consider aliases.
+Matches do not verify identity.
+
+Voxtral Mini and Small 3 are in Public Preview and excluded from
+[zero data retention](https://docs.mistral.ai/admin/monitor-comply/zero-data-retention).
+Mistral's [privacy policy](https://legal.mistral.ai/terms/privacy-policy/)
+describes 30 rolling days of API abuse monitoring by default, with exceptions.
+Reference billing is unspecified. We tested the request format offline.
+Live acceptance and recognition accuracy remain unverified.
+
+Use local recordings and up to eight local PCM WAV clips. Each clip must be
+uncompressed, 3 to 15 seconds long and at most 8 MiB. Choose one voice per
+clip with at least 85% speech. Mistral allows ten speakers in total.
+Repeat `--speaker NAME=FILE` for each distinct name. Check the files offline first.
+
+```sh
+moxtral transcribe meeting.mp3 --speaker Alice=alice.wav --speaker "Sam Lee=sam.wav" --dry-run
+moxtral transcribe meeting.mp3 --speaker Alice=alice.wav --speaker "Sam Lee=sam.wav"
+```
+
+All recordings in one command share the clips. The CLI keeps no voice profiles.
+It enables diarization and segment timestamps, keeps anonymous labels for other
+voices and warns if segments or labels are missing. Changing a name, clip or
+pairing makes a new request. Moving a clip or reordering the flags preserves
+duplicate matches. See `moxtral agent` for supported model IDs and output fields.
+
 ## Results
 
 By default, moxtral saves Markdown and JSON for each input. OCR results go in

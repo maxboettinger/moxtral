@@ -678,3 +678,29 @@ def test_build_dry_run_record_includes_duplicate_only_when_given() -> None:
         "request": {"model": "mistral-ocr-latest"},
         "duplicate": duplicate,
     }
+
+
+def test_speaker_labels_are_literal_and_keep_overlap_and_order() -> None:
+    label = "Zoë **[x](url)** <b> &amp;\n# new"
+    response: JSONMapping = {
+        "segments": [
+            {"start": 1, "end": 3, "text": "First", "speaker_id": label, "speaker": "old"},
+            {"start": 0, "end": 2, "text": "Next", "speaker_id": "speaker_2"},
+            {"start": 1, "end": 4, "text": "Last", "speaker": "A_B"},
+        ],
+    }
+    result = make_result(
+        operation=Operation.TRANSCRIPTION,
+        request={"speaker_references_sha256": "a" * 64},
+        response=response,
+    )
+    markdown = format_transcription_markdown(result)
+    assert markdown.endswith(
+        "**[00:00:01.000\N{EN DASH}00:00:03.000] "
+        r"Zoë \*\*\[x\]\(url\)\*\* \<b\> \&amp; \# new:** First"
+        "\n\n**[00:00:00.000\N{EN DASH}00:00:02.000] speaker_2:** Next"
+        "\n\n**[00:00:01.000\N{EN DASH}00:00:04.000] A\\_B:** Last\n"
+    )
+    plain = make_result(operation=Operation.TRANSCRIPTION, response=response)
+    assert "old:** First" in format_transcription_markdown(plain)
+    assert "A_B:** Last" in format_transcription_markdown(plain)

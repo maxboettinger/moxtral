@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 
-import httpx
+import httpx2
 import pytest
 
 from moxtral import errors as errors_module
@@ -13,6 +13,7 @@ from moxtral.errors import (
     format_debug_exception,
     redact,
     translate_exception,
+    translate_private_exception,
 )
 
 
@@ -85,7 +86,7 @@ def test_translate_exception_reads_raw_response_status() -> None:
     [
         (TimeoutError("secret body"), "The Mistral request timed out. Try again."),
         (
-            httpx.ReadTimeout("secret body"),
+            httpx2.ReadTimeout("secret body"),
             "The Mistral request timed out. Try again.",
         ),
         (
@@ -93,10 +94,11 @@ def test_translate_exception_reads_raw_response_status() -> None:
             "Could not connect to Mistral. Check your network and try again.",
         ),
         (
-            httpx.ConnectError("secret body"),
+            httpx2.ConnectError("secret body"),
             "Could not connect to Mistral. Check your network and try again.",
         ),
     ],
+    ids=["timeout", "read", "connection", "connect"],
 )
 def test_translate_exception_maps_transport_failures(
     error: Exception,
@@ -104,6 +106,7 @@ def test_translate_exception_maps_transport_failures(
 ) -> None:
     translated = translate_exception(error)
 
+    assert errors_module.error_code(translated) == "api_error"
     assert isinstance(translated, ApiError)
     assert str(translated) == expected
     assert "secret body" not in str(translated)
@@ -140,6 +143,54 @@ def test_translate_exception_tolerates_hostile_public_attributes() -> None:
 
     assert type(translated) is MoxtralError
     assert "private response body" not in str(translated)
+
+
+_HIDDEN_HINT = " The details are hidden because they can contain voice samples."
+
+
+@pytest.mark.parametrize(
+    ("status_code", "expected"),
+    [
+        (401, "Authentication failed. Check your Mistral API key and configuration."),
+        (422, "Invalid API request. Check the supplied options and try again." + _HIDDEN_HINT),
+        (413, "Mistral rejected the request (HTTP 413)." + _HIDDEN_HINT),
+        (503, "Mistral server error (HTTP 503). Wait and retry the request."),
+    ],
+    ids=["401", "422", "413", "503"],
+)
+def test_translate_private_exception_keeps_status_alone(status_code: int, expected: str) -> None:
+    error = FakeSdkError(status_code=status_code, message="private", body="private")
+
+    translated = translate_private_exception(error)
+
+    assert isinstance(translated, ApiError)
+    assert translated.status_code == status_code
+    assert str(translated) == expected
+    assert "private" not in format_debug_exception(translated)
+
+
+@pytest.mark.parametrize(
+    ("error", "code", "expected"),
+    [
+        (httpx2.ReadTimeout("private"), "api_error", "The Mistral request timed out. Try again."),
+        (
+            httpx2.ConnectError("private"),
+            "api_error",
+            "Could not connect to Mistral. Check your network and try again.",
+        ),
+        (RuntimeError("private"), "unexpected_error", "Unexpected failure." + _HIDDEN_HINT),
+        (ConfigError("private"), "unexpected_error", "Unexpected failure." + _HIDDEN_HINT),
+    ],
+    ids=["read", "connect", "other", "domain"],
+)
+def test_translate_private_exception_keeps_category_alone(
+    error: Exception, code: str, expected: str
+) -> None:
+    translated = translate_private_exception(error)
+
+    assert translated is not error
+    assert errors_module.error_code(translated) == code
+    assert str(translated) == expected
 
 
 def test_redact_replaces_overlaps_repeats_blanks_and_unicode() -> None:

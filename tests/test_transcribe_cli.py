@@ -1,12 +1,18 @@
 from __future__ import annotations
 
+import base64
 import json
+import logging
 import os
+import subprocess
 import sys
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import cast
 
+import httpx2
 import pytest
 from click.testing import CliRunner
 from conftest import (
@@ -17,13 +23,18 @@ from conftest import (
     FakeSdkError,
     Harness,
     make_audio,
+    make_wav,
     parse_ndjson,
+    wav_bytes,
 )
+from mistralai.client import Mistral
 
+import moxtral.cli.transcribe as transcribe_cli
 from moxtral.cli.main import cli
 from moxtral.config import ConfigStore
 from moxtral.dedupe import request_fingerprint
 from moxtral.errors import ConfigError
+from moxtral.mistral_client import MistralGateway, _DebugLogger
 from moxtral.models import JSONValue, TranscriptionRequest, transcription_request_metadata
 
 
@@ -382,8 +393,6 @@ def test_invalid_context_bias_file_is_a_usage_error_before_batch_setup(
     file_state: str,
     message: str,
 ) -> None:
-    import moxtral.cli.transcribe as transcribe_cli
-
     def unexpected_call(*args: object) -> None:
         pytest.fail("The command started source handling or key resolution.")
 
@@ -441,8 +450,6 @@ def test_invalid_source_precedes_missing_key_and_malformed_config(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import moxtral.cli.transcribe as transcribe_cli
-
     config_path = tmp_path / "bad.toml"
     config_path.write_text("api_key = [", encoding="utf-8")
     called = False
@@ -950,3 +957,364 @@ def test_diarize_on_default_model_sends_segment_and_records_it(
     request = harness.gateway.requests[0]
     assert isinstance(request, TranscriptionRequest)
     assert request.timestamps == ("segment",)
+
+
+def test_speaker_help_discloses_privacy_before_example() -> None:
+    result = CliRunner().invoke(cli, ["transcribe", "--help"])
+    assert result.exit_code == 0
+    help_text = " ".join(result.stdout.split())
+    assert "--speaker NAME=FILE" in help_text
+    for term in ("Public Preview", "zero data retention", "30", "shell history", "PCM WAV"):
+        assert help_text.index(term) < help_text.index("--speaker Alice=")
+
+
+def _use_mock_transport(
+    monkeypatch: pytest.MonkeyPatch, handle: Callable[[httpx2.Request], httpx2.Response]
+) -> None:
+    @contextmanager
+    def factory(
+        *, api_key: str, debug_logger: _DebugLogger | None = None
+    ) -> Generator[Mistral, None, None]:
+        with (
+            httpx2.Client(transport=httpx2.MockTransport(handle)) as transport,
+            Mistral(api_key=api_key, client=transport, debug_logger=debug_logger) as client,
+        ):
+            yield client
+
+    monkeypatch.setattr(
+        transcribe_cli, "create_gateway", lambda key: MistralGateway(key, client_factory=factory)
+    )
+
+
+@pytest.mark.parametrize("status", [200, 422])
+def test_speaker_cli_keeps_private_data_out_of_output(
+    harness: Harness,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    status: int,
+) -> None:
+    source = make_audio(tmp_path)
+    clip = make_wav(tmp_path, "private-voice.wav", fill=65)
+    other = make_wav(tmp_path, "second-voice.wav", fill=66)
+    clips = {
+        "Ada": base64.b64encode(wav_bytes(fill=65)).decode(),
+        "Unmatched": base64.b64encode(wav_bytes(fill=66)).decode(),
+    }
+    signed = "https://example.test/clip?signature=private-signature"
+    bodies: list[bytes] = []
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        bodies.append(request.content)
+        if status != 200:
+            return httpx2.Response(
+                status,
+                content=request.content + signed.encode() + b"config-secret",
+                headers={"x-detail": "private-header"},
+            )
+        return httpx2.Response(
+            200,
+            json={
+                "model": "voxtral-mini-transcribe-3",
+                "usage": {},
+                "language": None,
+                "text": "config-secret",
+                "segments": [
+                    {
+                        "type": "transcription_segment",
+                        "start": 0,
+                        "end": 1,
+                        "speaker_id": "Ada",
+                        "text": "Hi " + clips["Ada"],
+                    }
+                ],
+                "speaker_references": clips,
+                "extra": [
+                    {"speaker_references": clips},
+                    {clips["Unmatched"]: "config-secret"},
+                    {"Unmatched": clips["Unmatched"][:64] + " (truncated)", "id": 7},
+                ],
+            },
+        )
+
+    _use_mock_transport(monkeypatch, handle)
+    caplog.set_level(logging.DEBUG)
+    result = harness.invoke(
+        str(source),
+        "--debug",
+        "--json",
+        "--speaker",
+        f"Ada={clip}",
+        "--speaker",
+        f"Unmatched={other}",
+        env={"MISTRAL_DEBUG": "1"},
+    )
+    assert result.exit_code == (0 if status == 200 else 1), result.stderr[:500]
+    (body,) = bodies
+    assert json.dumps(clips, separators=(",", ":")).encode() in body
+    assert clip.name.encode() not in body and other.name.encode() not in body
+    files = [path for path in harness.output_root.rglob("*") if path.is_file()]
+    saved = "".join(path.read_text("utf-8") for path in files)
+    diagnostics = result.stderr + caplog.text
+    for private in (
+        clip.name,
+        other.name,
+        "A" * 64,
+        "B" * 64,
+        "RIFF",
+        clips["Ada"][:64],
+        clips["Unmatched"][:64],
+        "config-secret",
+        "private-signature",
+        "private-header",
+        "Unmatched",
+        '"speaker_references"',
+    ):
+        assert private not in diagnostics + result.stdout + saved
+    assert "Ada" not in diagnostics
+    record, summary = parse_ndjson(result.stdout)
+    assert record["schema_version"] == summary["schema_version"] == 2
+    if status == 200:
+        assert record["status"] == "ok" and summary["succeeded"] == 1
+        assert sorted(path.suffix for path in files) == [".json", ".md", ".ndjson"]
+        envelope = json.loads(next(p for p in files if p.suffix == ".json").read_text("utf-8"))
+        assert record["envelope"] == envelope
+        assert envelope["schema_version"] == 1
+        assert "Ada" not in json.dumps(envelope["request"])
+        assert len(envelope["request"]["speaker_references_sha256"]) == 64
+        assert envelope["response"]["extra"] == [{}, {"[REDACTED]": "[REDACTED]"}, {"id": 7}]
+        assert envelope["response"]["segments"][0]["speaker_id"] == "Ada"
+        assert "Ada:** Hi [REDACTED]" in saved
+        index = (harness.output_root / "index.ndjson").read_text("utf-8")
+        assert "Ada" not in index
+        assert json.loads(index)["schema_version"] == 1
+    else:
+        assert record["status"] == "error" and summary["failed"] == 1
+        error = cast("dict[str, JSONValue]", record["error"])
+        assert error["code"] == "api_error" and error["status_code"] == 422
+        assert "Ada" not in result.stdout
+        assert not files
+
+
+@pytest.mark.parametrize(
+    "case", ["url", "bad-url", "late-url", "syntax", "clip", "empty", "model", "word"]
+)
+@pytest.mark.parametrize("mode", [(), ("--dry-run",)], ids=["run", "dry"])
+def test_speaker_usage_errors_precede_runner(
+    harness: Harness,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+    mode: tuple[str, ...],
+) -> None:
+    def unexpected(*args: object, **kwargs: object) -> None:
+        pytest.fail("Invalid speaker invocation reached the runner")
+
+    monkeypatch.setattr(transcribe_cli, "run_batch", unexpected)
+    signed = "https://example.test/voice?signature=private-signature"
+    args, message = {
+        "url": ([signed], "source 2"),
+        "bad-url": (["https://[bad?private-signature"], "source 2"),
+        "late-url": (["", signed], "source 3"),
+        "syntax": (["--speaker", "private-input"], "--speaker 2"),
+        "clip": (["--speaker", f"Other={signed}"], "--speaker 2"),
+        "empty": (["--speaker", "Other="], "--speaker 2"),
+        "model": (["--model", "private-input"], "--model"),
+        "word": (["--timestamps", "word"], "--timestamps"),
+    }[case]
+    result = harness.invoke(
+        str(make_audio(tmp_path)),
+        "--json",
+        "--debug",
+        "--speaker",
+        f"HiddenName={make_wav(tmp_path, 'private-clip.wav')}",
+        *args,
+        *mode,
+    )
+    assert result.exit_code == 2 and result.stdout == ""
+    assert message in result.stderr
+    for value in ("private-", "HiddenName", "example.test", "https://"):
+        assert value not in result.stderr
+    assert not harness.output_root.exists()
+
+
+def test_keyless_speaker_dry_run_does_not_load_sdk(harness: Harness, tmp_path: Path) -> None:
+    harness.config_path.unlink()
+    args = [
+        "transcribe",
+        "--dry-run",
+        "--json",
+        "--speaker",
+        f"Hidden={make_wav(tmp_path)}",
+        "--language",
+        "en",
+        "--context-bias",
+        "test",
+        str(make_audio(tmp_path)),
+    ]
+    script = """
+import sys
+from click.testing import CliRunner
+from moxtral.cli.main import cli
+result = CliRunner().invoke(cli, sys.argv[1:])
+assert result.exit_code == 0, result.stderr
+assert not {"httpx", "httpx2", "pydantic", "mistralai"}.intersection(sys.modules)
+print(result.stdout, end="")
+"""
+    run = subprocess.run([sys.executable, "-c", script, *args], capture_output=True, text=True)
+    assert run.returncode == 0, run.stderr
+    record, summary = parse_ndjson(run.stdout)
+    assert record["status"] == "dry_run" and summary["succeeded"] == 1
+    request = cast("dict[str, JSONValue]", record["request"])
+    assert request["diarize"] is True and request["timestamps"] == ["segment"]
+    assert request["language"] == "en" and request["context_bias"] == ["test"]
+    assert "speaker_references_sha256" in request
+    assert "Hidden" not in run.stdout and "ref.wav" not in run.stdout
+    assert not (tmp_path / ".moxtral").exists()
+
+
+def test_speaker_duplicate_identity_and_force(harness: Harness, tmp_path: Path) -> None:
+    source = str(make_audio(tmp_path))
+    a, b = make_wav(tmp_path), make_wav(tmp_path, "b.wav", fill=2)
+    args = [source, "--json", "--speaker", f"A={a}", "--speaker", f"B={b}"]
+    assert harness.invoke(*args).exit_code == 0
+    harness.config_path.unlink()
+    before = (harness.output_root / "index.ndjson").read_bytes()
+    reordered = [source, "--json", "--speaker", f"B={b}", "--speaker", f"A={a}"]
+    dry = harness.invoke(*reordered, "--dry-run")
+    assert dry.exit_code == 0 and "duplicate" in parse_ndjson(dry.stdout)[0]
+    skip = harness.invoke(*reordered)
+    assert skip.exit_code == 0 and parse_ndjson(skip.stdout)[0]["status"] == "skipped"
+    assert (harness.output_root / "index.ndjson").read_bytes() == before
+    assert len(harness.gateway.requests) == 1
+    assert harness.invoke(*args, "--force").exit_code == 3
+    env = {"MISTRAL_API_KEY": "test-key"}
+    assert harness.invoke(*args, "--force", env=env).exit_code == 0
+    swapped = harness.invoke(source, "--speaker", f"A={b}", "--speaker", f"B={a}", env=env)
+    assert swapped.exit_code == 0
+    assert len(harness.gateway.requests) == 3
+    assert len((harness.output_root / "index.ndjson").read_bytes().splitlines()) == 3
+
+
+@pytest.mark.parametrize("case", ["missing", "blank", "bad-time", "none", "generic"])
+def test_speaker_warnings_preserve_paid_results(
+    harness: Harness, tmp_path: Path, case: str
+) -> None:
+    args = [str(make_audio(tmp_path)), "--speaker", f"Hidden={make_wav(tmp_path)}", "--stdout"]
+    segment: dict[str, JSONValue] = {"start": 1, "end": 2, "text": "Hi"}
+    if case != "missing":
+        segment["speaker_id"] = "  " if case == "blank" else "speaker_1"
+    if case == "bad-time":
+        segment["end"] = 0
+    harness.gateway.response = {
+        "text": "fallback",
+        "segments": [] if case == "none" else [segment, segment],
+    }
+    result = harness.invoke(*args)
+    assert result.exit_code == 0
+    assert result.stderr.count("Warning:") == (0 if case == "generic" else 1)
+    assert "Hidden" not in result.output
+    assert ("fallback" in result.stdout) == (case in {"none", "bad-time"})
+    if case == "generic":
+        assert "speaker_1:** Hi" in result.stdout
+    if case in {"missing", "blank"}:
+        assert result.stdout.count("]:** Hi") == 2
+    saved = next(harness.output_root.rglob("*.json"))
+    assert json.loads(saved.read_text("utf-8"))["response"] == harness.gateway.response
+    rerun = harness.invoke(*args)
+    assert rerun.exit_code == 0 and rerun.stdout == result.stdout
+    assert "Skipping duplicate:" in rerun.stderr and len(harness.gateway.requests) == 1
+    quiet = harness.invoke(*args, "--quiet", "--force")
+    assert quiet.exit_code == 0 and quiet.stderr == ""
+
+
+@pytest.mark.parametrize("case", ["missing-start", "numeric-speaker", "segments-only"])
+def test_sdk_segment_failures_save_and_skip_the_private_paid_result(
+    harness: Harness,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    case: str,
+) -> None:
+    clip = make_wav(tmp_path, "private-voice.wav", fill=255)
+    encoded = base64.urlsafe_b64encode(clip.read_bytes()).decode().rstrip("=")
+    segment: dict[str, JSONValue] = {
+        "type": "transcription_segment",
+        "end": 2,
+        "text": "Hi",
+        "speaker_id": "speaker_1",
+    }
+    if case != "missing-start":
+        segment.update(start=1, speaker_id=17)
+    payload = {
+        "model": "voxtral-mini-transcribe-3",
+        "usage": {},
+        "language": None,
+        "text": "" if case == "segments-only" else "fallback",
+        "segments": [segment],
+    }
+    calls = 0
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        nonlocal calls
+        calls += 1
+        return httpx2.Response(
+            200,
+            json={
+                **payload,
+                "speaker_references": {"Hidden": encoded},
+                "echo": {encoded[:64]: json.dumps({"Hidden": encoded}, indent=2)},
+                "extra": "config-secret",
+            },
+        )
+
+    _use_mock_transport(monkeypatch, handle)
+    monkeypatch.setenv("MISTRAL_DEBUG", "1")
+    caplog.set_level(logging.DEBUG)
+    args = [str(make_audio(tmp_path)), "--speaker", f"Hidden={clip}", "--stdout", "--debug"]
+    result = harness.invoke(*args)
+    assert result.exit_code == 0, result.stderr[:500]
+    assert result.stderr.count("Warning:") == 1
+    assert ("fallback" if case == "missing-start" else "]:** Hi") in result.stdout
+    assert next(harness.output_root.rglob("*.md")).read_text("utf-8") == result.stdout
+    saved = next(harness.output_root.rglob("*.json")).read_text("utf-8")
+    assert json.loads(saved)["response"] == {
+        **payload,
+        "echo": {"[REDACTED]": "[REDACTED]"},
+        "extra": "[REDACTED]",
+    }
+    index = (harness.output_root / "index.ndjson").read_text("utf-8")
+    assert len(index.splitlines()) == 1
+    rerun = harness.invoke(*args)
+    assert rerun.exit_code == 0 and rerun.stdout == result.stdout
+    assert "Skipping duplicate:" in rerun.stderr and calls == 1
+    for private in (clip.name, "Hidden", "RIFF", encoded[:32], "config-secret"):
+        assert private not in result.output + rerun.output + saved + index + caplog.text
+
+
+@pytest.mark.parametrize("bad_source", ["missing.mp3", ""], ids=["missing", "empty"])
+def test_speaker_mixed_local_sources_no_save(
+    harness: Harness, tmp_path: Path, bad_source: str
+) -> None:
+    harness.gateway.response = {
+        "segments": [{"start": 0, "end": 2, "text": "Hi", "speaker_id": "Ada"}],
+    }
+    result = harness.invoke(
+        str(make_audio(tmp_path)),
+        bad_source,
+        str(make_audio(tmp_path, "last.mp3")),
+        "--speaker",
+        f"Ada={make_wav(tmp_path)}",
+        "--json",
+        "--no-save",
+    )
+    assert result.exit_code == 1
+    records = parse_ndjson(result.stdout)
+    assert [r["status"] for r in records] == ["ok", "error", "ok", "summary"]
+    assert cast("dict[str, JSONValue]", records[1]["error"])["code"] == "input_error"
+    assert records[-1]["succeeded"] == 2 and records[-1]["failed"] == 1
+    first, last = harness.gateway.requests
+    assert isinstance(first, TranscriptionRequest) and isinstance(last, TranscriptionRequest)
+    assert first.speaker_references is last.speaker_references
+    assert first.speaker_references[0].wav == wav_bytes()
+    assert not harness.output_root.exists()

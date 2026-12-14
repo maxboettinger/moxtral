@@ -101,3 +101,14 @@ def test_record_schema_describes_envelope_keys() -> None:
     properties = cast("Mapping[str, JSONValue]", ok_variant["properties"])
     envelope = cast("Mapping[str, JSONValue]", properties["envelope"])
     assert set(cast("list[str]", envelope["required"])) == set(_SAMPLE_ENVELOPE)
+
+
+def test_speaker_digest_fits_existing_request_objects() -> None:
+    variants = _variants(record_schema())
+    dry = cast("Mapping[str, JSONValue]", variants["dry_run"]["properties"])
+    ok = cast("Mapping[str, JSONValue]", variants["ok"]["properties"])
+    envelope = cast("Mapping[str, JSONValue]", ok["envelope"])
+    fields = cast("Mapping[str, JSONValue]", envelope["properties"])
+    assert dry["schema_version"] == ok["schema_version"] == {"const": 2}
+    assert fields["schema_version"] == {"const": 1}
+    assert dry["request"] == fields["request"] == {"type": "object"}

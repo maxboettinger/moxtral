@@ -1,6 +1,6 @@
 import hashlib
 import json
-from dataclasses import FrozenInstanceError
+from dataclasses import FrozenInstanceError, fields
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
@@ -20,6 +20,7 @@ from moxtral.models import (
     OutputFormat,
     SavedResult,
     SourceKind,
+    SpeakerReference,
     TableFormat,
     TimestampGranularity,
     TranscriptionRequest,
@@ -729,3 +730,188 @@ def test_fingerprint_follows_schemas_prompt_and_key_order_but_not_whitespace(
     assert len(set(distinct)) == len(distinct)
     assert fingerprint(document_schema=json.dumps(json.loads(_SCHEMA), indent=4)) == distinct[1]
     assert fingerprint(image_schema=json.dumps(json.loads(_SCHEMA), indent=4)) == distinct[5]
+
+
+# --- speaker references ----------------------------------------------------------
+
+_SPEAKER_MODELS = (
+    "voxtral-mini-transcribe-3",
+    "voxtral-mini-transcribe-3-0",
+    "voxtral-mini-transcribe-latest",
+    "voxtral-small-transcribe-3",
+    "voxtral-small-transcribe-3-0",
+    "voxtral-small-transcribe-latest",
+)
+_ALICE = SpeakerReference("Alice", b"alice-clip")
+_ZOE = SpeakerReference("Zoë", b"zoe-clip")
+# SHA-256 of the clips and of the canonical name map, computed outside moxtral.
+_PINNED_DIGEST = "3dc0de0db7b69fbb54d1733ff597146182213ec9fc87b961be840d008509521f"
+
+
+def _with_speakers(
+    source: InputSource,
+    *references: SpeakerReference,
+    model: str = "voxtral-mini-transcribe-3",
+    **options: object,
+) -> TranscriptionRequest:
+    factory = transcription_request_factory(
+        model=model,
+        speaker_references=references,
+        **options,  # ty: ignore[invalid-argument-type]  # options are forwarded as they are
+    )
+    return factory(source)
+
+
+def test_speaker_reference_is_frozen_slotted_and_hides_its_fields() -> None:
+    reference = SpeakerReference("Alice", b"RIFF-clip")
+
+    assert not hasattr(reference, "__dict__")
+    with pytest.raises(FrozenInstanceError):
+        reference.name = "Bob"  # ty: ignore[invalid-assignment]  # frozen on purpose
+    for text in (repr(reference), str(reference)):
+        assert "Alice" not in text
+        assert "RIFF" not in text
+        assert "clip" not in text
+
+
+def test_speaker_references_are_the_last_request_field(source: InputSource) -> None:
+    assert fields(TranscriptionRequest)[-1].name == "speaker_references"
+    assert transcription_request_factory(model="m")(source).speaker_references == ()
+
+
+@pytest.mark.parametrize("model", _SPEAKER_MODELS)
+def test_the_six_recorded_models_take_references(source: InputSource, model: str) -> None:
+    request = _with_speakers(source, _ALICE, _ZOE, model=model)
+
+    assert request.speaker_references == (_ALICE, _ZOE)
+    assert request.diarize is True
+    assert request.timestamps == ("segment",)
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        pytest.param("voxtral-mini-latest", id="v2mini"),
+        pytest.param("voxtral-small-latest", id="v2small"),
+        pytest.param("voxtral-mini-2602", id="v2date"),
+        pytest.param("voxtral-mini-transcribe-realtime-3", id="rt3"),
+        pytest.param("voxtral-mini-transcribe-realtime-2602", id="rt2"),
+        pytest.param("voxtral-mini-transcribe-3-1", id="sfx1"),
+        pytest.param("voxtral-mini-transcribe-3-0-x", id="sfx2"),
+        pytest.param("voxtral-mini-transcribe-30", id="sfx3"),
+        pytest.param("voxtral-small-transcribe-latest-x", id="sfx4"),
+        pytest.param("Voxtral-Mini-Transcribe-3", id="case"),
+        pytest.param(" voxtral-mini-transcribe-3", id="pad"),
+        pytest.param("my-finetune", id="unk"),
+    ],
+)
+def test_other_models_reject_references_without_echoing_the_id(
+    source: InputSource, model: str
+) -> None:
+    with pytest.raises(InputError) as error:
+        _with_speakers(source, _ALICE, model=model)
+
+    assert "--speaker" in str(error.value)
+    assert "--model" in str(error.value)
+    assert model not in str(error.value) or model.strip().casefold() in _SPEAKER_MODELS
+
+
+def test_other_models_stay_unrestricted_without_references(source: InputSource) -> None:
+    for model in ("voxtral-mini-latest", "my-finetune", "voxtral-mini-transcribe-realtime-3"):
+        assert transcription_request_factory(model=model)(source).speaker_references == ()
+
+
+def test_references_make_diarization_and_segments_explicit(source: InputSource) -> None:
+    plain = transcription_request_factory(model="voxtral-mini-transcribe-3")(source)
+    request = _with_speakers(source, _ALICE, diarize=False)
+
+    assert (plain.diarize, plain.timestamps) == (False, ())
+    assert (request.diarize, request.timestamps) == (True, ("segment",))
+
+
+def test_redundant_flags_are_fine_with_references(source: InputSource) -> None:
+    request = _with_speakers(
+        source,
+        _ALICE,
+        diarize=True,
+        timestamps=("segment",),
+        language="de",
+        context_bias=("Mistral",),
+    )
+
+    assert request.timestamps == ("segment",)
+    assert request.language == "de"
+    assert request.context_bias == ("Mistral",)
+
+
+@pytest.mark.parametrize("timestamps", [("word",), ("segment", "word")])
+def test_word_timestamps_are_rejected_with_references(
+    source: InputSource, timestamps: tuple[str, ...]
+) -> None:
+    with pytest.raises(InputError, match="--timestamps word"):
+        _with_speakers(source, _ALICE, timestamps=timestamps)
+
+
+def test_duplicate_reference_names_are_rejected_in_the_factory(source: InputSource) -> None:
+    with pytest.raises(InputError, match="unique") as error:
+        _with_speakers(source, _ALICE, SpeakerReference("Alice", b"other"))
+
+    assert "Alice" not in str(error.value)
+
+
+def test_blank_model_still_reports_the_model_first(source: InputSource) -> None:
+    with pytest.raises(InputError, match="--model must not be blank"):
+        _with_speakers(source, _ALICE, model=" ")
+
+
+def test_metadata_has_no_speaker_key_without_references(source: InputSource) -> None:
+    request = transcription_request_factory(model="voxtral-mini-transcribe-3")(source)
+
+    assert "speaker_references_sha256" not in transcription_request_metadata(request)
+
+
+def test_metadata_digest_is_pinned(source: InputSource) -> None:
+    metadata = transcription_request_metadata(_with_speakers(source, _ALICE, _ZOE))
+
+    assert metadata["speaker_references_sha256"] == _PINNED_DIGEST
+
+
+def test_metadata_digest_ignores_order_and_names_no_path(source: InputSource) -> None:
+    forward = transcription_request_metadata(_with_speakers(source, _ALICE, _ZOE))
+    reverse = transcription_request_metadata(_with_speakers(source, _ZOE, _ALICE))
+
+    assert forward == reverse
+    text = json.dumps(forward)
+    assert "Alice" not in text
+    assert "clip" not in text
+
+
+def test_metadata_digest_follows_the_samples_and_the_association(source: InputSource) -> None:
+    base = transcription_request_metadata(_with_speakers(source, _ALICE, _ZOE))
+    changed_bytes = transcription_request_metadata(
+        _with_speakers(source, SpeakerReference("Alice", b"alice-clip2"), _ZOE)
+    )
+    swapped = transcription_request_metadata(
+        _with_speakers(
+            source, SpeakerReference("Alice", b"zoe-clip"), SpeakerReference("Zoë", b"alice-clip")
+        )
+    )
+    renamed = transcription_request_metadata(
+        _with_speakers(source, SpeakerReference("Alicia", b"alice-clip"), _ZOE)
+    )
+    fewer = transcription_request_metadata(_with_speakers(source, _ALICE))
+
+    digests = {
+        str(metadata["speaker_references_sha256"])
+        for metadata in (base, changed_bytes, swapped, renamed, fewer)
+    }
+    assert len(digests) == 5
+
+
+def test_references_alone_change_the_fingerprint(source: InputSource) -> None:
+    plain = transcription_request_factory(model="voxtral-mini-transcribe-3", diarize=True)(source)
+    named = _with_speakers(source, _ALICE)
+
+    assert request_fingerprint(transcription_request_metadata(plain)) != request_fingerprint(
+        transcription_request_metadata(named)
+    )

@@ -15,9 +15,10 @@ from moxtral.cli.runner import (
     validate_options,
 )
 from moxtral.errors import InputError
-from moxtral.formatters import format_transcription_markdown
+from moxtral.formatters import format_transcription_markdown, has_labeled_segments
 from moxtral.models import (
     DEFAULT_TRANSCRIPTION_MODEL,
+    ApiResult,
     Operation,
     TimestampGranularity,
     TranscriptionRequest,
@@ -28,7 +29,8 @@ from moxtral.services.transcription import (
     TranscriptionGateway,
     TranscriptionService,
 )
-from moxtral.sources import resolve_source
+from moxtral.sources import require_local_path, resolve_source
+from moxtral.speakers import read_speakers
 from moxtral.storage import ResultStore
 
 if TYPE_CHECKING:
@@ -56,10 +58,28 @@ def _read_context_bias_entries(path: Path) -> tuple[str, ...]:
     return entries
 
 
+def _require_local_recordings(sources: tuple[str, ...]) -> None:
+    # Even an unprocessed URL would appear in the runner's abort records.
+    for position, source in enumerate(sources, start=1):
+        if not source:
+            continue  # The runner reports empty recordings as per-source input errors.
+        try:
+            require_local_path(source)
+        except InputError as error:
+            raise InputError(f"--speaker source {position}: {error}") from None
+
+
+def _speaker_warning(request: TranscriptionRequest, result: ApiResult) -> str | None:
+    if request.speaker_references and not has_labeled_segments(result.response):
+        return "The transcript lacks usable segments or speaker labels."
+    return None
+
+
 @click.command(
     short_help="Transcribe audio files.",
     epilog="\b\nExamples:\n  moxtral transcribe audio.mp3\n"
-    "  moxtral transcribe --timestamps segment audio.mp3\n\n"
+    "  moxtral transcribe --timestamps segment audio.mp3\n"
+    "  moxtral transcribe meeting.mp3 --speaker Alice=alice.wav\n\n"
     "\b\nExit codes:\n"
     "  0    Success.\n"
     "  1    At least one source failed.\n"
@@ -88,6 +108,16 @@ def _read_context_bias_entries(path: Path) -> tuple[str, ...]:
     "--diarize",
     is_flag=True,
     help="Identify speakers in the transcription.",
+)
+@click.option(
+    "--speaker",
+    multiple=True,
+    metavar="NAME=FILE",
+    help=(
+        "Match voices in local recordings on Voxtral Mini or Small 3. "
+        "Repeat for up to 8 distinct names. Use local PCM WAV clips of 3 to 15 seconds, "
+        "up to 8 MiB each. Implies --diarize and --timestamps segment."
+    ),
 )
 @click.option(
     "--context-bias",
@@ -121,6 +151,7 @@ def transcribe(
     language: str | None,
     temperature: float | None,
     diarize: bool,
+    speaker: tuple[str, ...],
     context_bias: tuple[str, ...],
     context_bias_file: Path | None,
     timestamps: tuple[str, ...],
@@ -136,7 +167,20 @@ def transcribe(
     force: bool,
     dedupe_window: float,
 ) -> None:
-    """Transcribe local audio files or HTTP(S) URLs into text."""
+    """Transcribe local audio files or HTTP(S) URLs into text.
+
+    With --speaker, each API call sends the names and clips to Mistral.
+    Use only audio you have permission to share. Names and paths can appear
+    in shell history and process arguments. Matches do not verify identity.
+
+    Voxtral Mini and Small 3 are in Public Preview without zero data retention.
+    Mistral monitors API abuse for 30 rolling days by default, with exceptions.
+    Reference billing is unspecified. The CLI suppresses SDK debug logging and
+    Python warnings during reference calls. Use --dry-run to check inputs offline.
+    """
+    if speaker:
+        validate_options(_require_local_recordings, sources)
+    references = validate_options(read_speakers, speaker)
     selected_timestamps = cast("tuple[TimestampGranularity, ...]", timestamps)
     if context_bias_file is not None:
         context_bias += validate_options(_read_context_bias_entries, context_bias_file)
@@ -147,6 +191,7 @@ def transcribe(
         language=language,
         temperature=temperature,
         diarize=diarize,
+        speaker_references=references,
         context_bias=context_bias,
         timestamps=selected_timestamps,
         timeout_seconds=timeout,
@@ -179,6 +224,7 @@ def transcribe(
             create_service=lambda api_key: TranscriptionService(create_gateway(api_key)),
             create_store=create_result_store,
             format_markdown=format_transcription_markdown,
+            result_warning=_speaker_warning,
         ),
         output,
         dedupe,

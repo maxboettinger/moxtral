@@ -5,7 +5,7 @@ import pytest
 
 from moxtral.errors import InputError, MoxtralError
 from moxtral.models import OcrSourceKind, Operation, SourceKind
-from moxtral.sources import resolve_source
+from moxtral.sources import require_local_path, resolve_source
 
 
 def test_readable_local_file_is_expanded_and_preserves_path(tmp_path: Path) -> None:
@@ -296,3 +296,67 @@ def test_read_error_names_the_cause_without_the_path(tmp_path: Path) -> None:
         resolve_source(str(path), Operation.OCR)
 
     assert str(error.value) == "source path could not be read: Permission denied"
+
+
+# --- require_local_path ----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param("a.wav", id="rel"),
+        pytest.param("/abs/dir/a.wav", id="abs"),
+        pytest.param("~/a.wav", id="tilde"),
+        pytest.param("dir with space/a=b.wav", id="eq"),
+        pytest.param(r"C:\dir\a.wav", id="win"),
+        pytest.param("c:/dir/a.wav", id="winfwd"),
+        pytest.param(r"\\server\share\a.wav", id="unc"),
+        pytest.param(" lead.wav", id="space"),
+    ],
+)
+def test_local_paths_pass_the_local_path_check(value: str) -> None:
+    require_local_path(value)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param("http://user:SECRET@host.test/a.wav?sig=SECRET", id="http"),
+        pytest.param("HTTPS://host.test/a.wav", id="https"),
+        pytest.param("ftp://host.test/a.wav", id="ftp"),
+        pytest.param("file:///tmp/a.wav", id="file"),
+        pytest.param("s3://bucket/SECRET.wav", id="s3"),
+        pytest.param("data:audio/wav;base64,SECRET", id="data"),
+        pytest.param("mailto:SECRET@host.test", id="mail"),
+        pytest.param("http://[::1/SECRET", id="bad"),
+        pytest.param("//[SECRET/a.wav", id="badnet"),
+    ],
+)
+def test_urls_and_malformed_urls_fail_the_local_path_check_without_echo(value: str) -> None:
+    with pytest.raises(InputError) as error:
+        require_local_path(value)
+
+    assert "SECRET" not in str(error.value)
+    assert value not in str(error.value)
+    assert "local" in str(error.value)
+    assert error.value.__cause__ is None
+    assert error.value.__suppress_context__ or error.value.__context__ is None
+
+
+def test_an_empty_path_fails_the_local_path_check() -> None:
+    with pytest.raises(InputError, match="empty"):
+        require_local_path("")
+
+
+def test_url_resolution_keeps_its_messages_and_verbatim_values() -> None:
+    signed = "https://host.test/a.wav?X-Signature=abc&token=def"
+
+    assert resolve_source(signed, Operation.TRANSCRIPTION).value == signed
+    with pytest.raises(InputError) as scheme:
+        resolve_source("ftp://host.test/a.wav", Operation.OCR)
+    with pytest.raises(InputError) as malformed:
+        resolve_source("http://[::1", Operation.OCR)
+    assert str(scheme.value) == (
+        "source URL scheme 'ftp' is unsupported; supported schemes are http and https."
+    )
+    assert str(malformed.value).startswith("source URL is invalid: ")
