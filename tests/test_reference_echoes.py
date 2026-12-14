@@ -413,3 +413,33 @@ def test_numeric_arrays_after_a_cut_marker_survive(value: str, layers: int) -> N
     assert echoes.clean_text(_nest(marker, layers)) == _nest(
         "[REDACTED] [...], [REDACTED] [12 more bytes]}", layers
     )
+
+
+def _escape_at(text: str, layers: int, at: int, chars: str) -> str:
+    """Nest text and let layer `at` escape every given character. @ stands for [REDACTED]."""
+    for layer in range(1, layers + 1):
+        text = _nest(text, 1)
+        if layer == at:
+            text = "".join(
+                _units(c, "upper" if c in "}]:" else "lower") if c in chars else c for c in text
+            )
+    return text.replace("@", "[REDACTED]")
+
+
+@pytest.mark.parametrize(("layers", "at"), [(1, 1), (2, 1), (2, 2)])
+@pytest.mark.parametrize("chars", ["{", "}", "{}", "{}[],:"])
+def test_escaped_map_braces(chars: str, layers: int, at: int) -> None:
+    echoes = ReferenceEchoes({"Alice": _FIRST, "Sam": _SECOND, "Ann": _SECOND})
+    pair = f'"Alice": "{_FIRST[:76]}"'
+    for text, expected in [
+        (f'Got {{{pair}, "Sam": "{_SECOND[:30]}"}} ok', "Got @ ok"),
+        (f'{{{pair}, "id": 7}}', '@, "id": 7}'),
+        (f'{{"id": 7, {pair}}}', '{"id": 7, @}'),
+        (f'{{{pair}, "Sam": [...], "Ann": […]}}', "@ [...], @ […]}"),
+    ]:
+        escaped = _escape_at(text, layers, at, chars)
+        decoded = escaped
+        for _ in range(layers):
+            decoded = json.loads(f'"{decoded}"')
+        assert decoded == text
+        assert echoes.clean_text(escaped) == _escape_at(expected, layers, at, chars)

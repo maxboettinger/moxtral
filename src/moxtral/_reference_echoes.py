@@ -29,7 +29,7 @@ def _symbol(char: str) -> str:
 
 _COLON = re.compile(rf"{_SPACE}{_symbol(':')}")
 _COMMA = re.compile(rf"{_SPACE}{_symbol(',')}{_SPACE}")
-_BRACE = re.compile(rf"{_SPACE}\}}")
+_BRACE = re.compile(rf"{_SPACE}{_symbol('}')}")
 _LINE_END = re.compile(rf'{_BLANK}*+(?=["\r\n]|\Z)')
 _NON_STRING = re.compile(r"-?\d|true|false|null|\{")
 # What is left of an escape or a surrogate pair after a cut.
@@ -222,7 +222,7 @@ class ReferenceEchoes:
         headers = {clip[:_HEADER] for clip in clips.values()}
         header = "|".join(_SPACE.join(map(_symbol, header)) for header in headers)
         self._start = re.compile(
-            rf'(?:(?P<quote>{_QUOTE})?\{{|(?P<comma>{_symbol(",")})){_SPACE}(?=["\\])'
+            rf'(?:(?P<quote>{_QUOTE})?{_symbol("{")}|(?P<comma>{_symbol(",")})){_SPACE}(?=["\\])'
             rf"|(?P<clip>{header})"
         )
 
