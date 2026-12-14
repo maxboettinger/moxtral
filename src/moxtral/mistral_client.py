@@ -5,17 +5,24 @@ import json
 import logging
 import math
 import mimetypes
+import re
 import warnings
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from io import BufferedReader
+from threading import RLock
 from types import TracebackType
 from typing import Protocol, Self, cast
 
 from mistralai.client import Mistral
+from mistralai.client.errors import ResponseValidationError
+from mistralai.client.models import TranscriptionResponse
 from mistralai.client.utils.retries import BackoffStrategy, RetryConfig
+from mistralai.extra.observability import configure_telemetry
+from opentelemetry.trace import NoOpTracerProvider
+from pydantic import ValidationError
 
-from moxtral.errors import redact, translate_private_exception
+from moxtral.errors import translate_private_exception
 from moxtral.models import (
     InputSource,
     JSONMapping,
@@ -59,6 +66,10 @@ class _DebugLogger(Protocol):
 
 class _ClientFactory(Protocol):
     def __call__(self, *, api_key: str, debug_logger: _DebugLogger | None = None) -> object: ...
+
+
+_DEFAULT_CLIENT_FACTORY = cast(_ClientFactory, Mistral)
+_DIAGNOSTICS_LOCK = RLock()
 
 
 class _SilentLogger:
@@ -175,14 +186,19 @@ def _suppressed_diagnostics() -> Generator[None]:
     The silent SDK logger covers only the request log. SDK hooks such as the deprecation
     notice log response content through module loggers, and they do so without MISTRAL_DEBUG.
     """
-    previous = logging.root.manager.disable
-    logging.disable(logging.CRITICAL)
-    try:
-        with warnings.catch_warnings():
+    # These settings are process-wide. Overlapping scopes must restore them in LIFO order.
+    with _DIAGNOSTICS_LOCK, warnings.catch_warnings():
+        previous = logging.root.manager.disable
+        try:
+            logging.disable(max(previous, logging.CRITICAL))
             warnings.simplefilter("ignore")
             yield
-    finally:
-        logging.disable(previous)
+        finally:
+            logging.disable(previous)
+
+
+_JSON_NAME = r'"(?:[^"\\]++|\\.)*+"'
+_BASE64URL = str.maketrans("+/", "-_")
 
 
 def _without_references(
@@ -192,12 +208,24 @@ def _without_references(
 
     Names outside such a map stay, because the transcript labels its segments with them.
     """
-    sent_map = json.dumps(clips, separators=(",", ":"))
-    private = (sent_map, *clips.values())
+    # The first 16 base64 characters encode RIFF, the file size and WAVE. Match the rest
+    # of that token even if truncated, without copying or scanning each clip per segment.
+    prefixes = {clip[:16] for clip in clips.values()}
+    prefixes |= {prefix.translate(_BASE64URL) for prefix in prefixes}
+    prefixes |= {prefix.replace("/", r"\/") for prefix in prefixes}
+    alternatives = "|".join(re.escape(prefix) for prefix in prefixes)
+    # Match a whole JSON map before individual tokens. JSON may escape slashes in base64.
+    # Possessive repeats keep long clips and escaped names out of backtracking.
+    token = rf"(?:{alternatives})(?:[A-Za-z0-9+/_-]++|\\/)*+={{0,2}}"
+    pair = rf'{_JSON_NAME}\s*:\s*"{token}(?:\.\.\.|…)?"'
+    echo = re.compile(rf"\{{\s*{pair}(?:\s*,\s*{pair})*+\s*\}}|{token}")
+
+    def clean_text(text: str) -> str:
+        return echo.sub("[REDACTED]", text)
 
     def clean(value: JSONValue) -> JSONValue:
         if isinstance(value, str):
-            return redact(value, private)
+            return clean_text(value)
         if isinstance(value, dict):
             return clean_mapping(value)
         if isinstance(value, list):
@@ -206,16 +234,35 @@ def _without_references(
 
     def clean_mapping(mapping: Mapping[str, JSONValue]) -> dict[str, JSONValue]:
         cleaned: dict[str, JSONValue] = {}
+        collisions: dict[str, int] = {}
         for key, value in mapping.items():
-            if key == "speaker_references" or (key in clips and clips[key] == value):
+            if key == "speaker_references" or (
+                key in clips and isinstance(value, str) and echo.match(value)
+            ):
                 continue
-            safe_key = redact(key, private)
+            base = safe_key = clean_text(key)
             while safe_key in cleaned:
-                safe_key += "#"
+                number = collisions.get(base, 0) + 1
+                collisions[base] = number
+                safe_key = f"{base}#" if number == 1 else f"{base}#{number}"
             cleaned[safe_key] = clean(value)
         return cleaned
 
     return clean_mapping(response)
+
+
+def _recover_transcript(error: ResponseValidationError) -> dict[str, JSONValue]:
+    """Keep a paid transcript only if omitting segments alone fixes SDK validation."""
+    if error.status_code == 200 and isinstance(error.cause, ValidationError):
+        try:
+            body = error.raw_response.json()
+            if isinstance(body, dict) and "segments" in body:
+                transcript = TranscriptionResponse.model_validate({**body, "segments": None})
+                if transcript.text.strip():
+                    return _json_mapping(body)
+        except (ValueError, TypeError):
+            pass
+    raise error
 
 
 def _complete_transcription(
@@ -259,7 +306,7 @@ class MistralGateway:
         api_key: str,
         client_factory: _ClientFactory | None = None,
     ) -> None:
-        factory = cast(_ClientFactory, Mistral) if client_factory is None else client_factory
+        factory = _DEFAULT_CLIENT_FACTORY if client_factory is None else client_factory
 
         def new_client(**options: _DebugLogger) -> _SdkClient:
             return cast(_SdkClient, factory(api_key=api_key, **options))
@@ -323,7 +370,14 @@ class MistralGateway:
                     for reference in request.speaker_references
                 }
                 with self._new_client(debug_logger=_SilentLogger()) as client:
-                    response = _complete_transcription(client, request, speaker_references=clips)
+                    if isinstance(client, Mistral):
+                        configure_telemetry(client, provider=NoOpTracerProvider())
+                    try:
+                        response = _complete_transcription(
+                            client, request, speaker_references=clips
+                        )
+                    except ResponseValidationError as error:
+                        response = _recover_transcript(error)
                 return _without_references(response, clips)
         except Exception as error:
             failure = translate_private_exception(error)

@@ -94,10 +94,17 @@ entirely — when the request's `retries` is `0`. Retries cover HTTP 429/5xx and
 connection and timeout failures.
 
 For reference calls the gateway encodes the clips as base64 in one multipart
-field. It suppresses SDK debug logging and Python warnings for the duration of
-the call. The logging change applies process-wide. The gateway translates
-exceptions to safe categories and status codes, removes echoed reference maps
-and redacts encoded clips in response keys and values before returning.
+field. It sets a no-op tracer on each reference client, even when the SDK uses
+global telemetry by default. It serializes reference calls because it suppresses
+logging and Python warnings across the process until the call ends.
+
+If only the segments fail SDK validation on HTTP 200, the gateway validates
+the other fields with the SDK and requires nonblank transcript text. It keeps
+the original JSON for saving and duplicate detection without another request.
+Both response paths remove echoed reference maps and redact encoded clips in
+keys and values. The filter recognizes standard and URL-safe base64 tokens
+starting with the 16 characters that encode the clip's RIFF header.
+Other errors retain only safe categories and status codes.
 Markdown prefers `speaker_id` and escapes label punctuation in reference mode.
 The response keeps the original labels.
 

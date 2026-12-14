@@ -6,7 +6,7 @@ import logging
 import os
 import subprocess
 import sys
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -968,6 +968,24 @@ def test_speaker_help_discloses_privacy_before_example() -> None:
         assert help_text.index(term) < help_text.index("--speaker Alice=")
 
 
+def _use_mock_transport(
+    monkeypatch: pytest.MonkeyPatch, handle: Callable[[httpx2.Request], httpx2.Response]
+) -> None:
+    @contextmanager
+    def factory(
+        *, api_key: str, debug_logger: _DebugLogger | None = None
+    ) -> Generator[Mistral, None, None]:
+        with (
+            httpx2.Client(transport=httpx2.MockTransport(handle)) as transport,
+            Mistral(api_key=api_key, client=transport, debug_logger=debug_logger) as client,
+        ):
+            yield client
+
+    monkeypatch.setattr(
+        transcribe_cli, "create_gateway", lambda key: MistralGateway(key, client_factory=factory)
+    )
+
+
 @pytest.mark.parametrize("status", [200, 422])
 def test_speaker_cli_keeps_private_data_out_of_output(
     harness: Harness,
@@ -1015,19 +1033,7 @@ def test_speaker_cli_keeps_private_data_out_of_output(
             },
         )
 
-    @contextmanager
-    def factory(
-        *, api_key: str, debug_logger: _DebugLogger | None = None
-    ) -> Generator[Mistral, None, None]:
-        with (
-            httpx2.Client(transport=httpx2.MockTransport(handle)) as transport,
-            Mistral(api_key=api_key, client=transport, debug_logger=debug_logger) as client,
-        ):
-            yield client
-
-    monkeypatch.setattr(
-        transcribe_cli, "create_gateway", lambda key: MistralGateway(key, client_factory=factory)
-    )
+    _use_mock_transport(monkeypatch, handle)
     caplog.set_level(logging.DEBUG)
     result = harness.invoke(
         str(source),
@@ -1212,6 +1218,69 @@ def test_speaker_warnings_preserve_paid_results(
     assert "Skipping duplicate:" in rerun.stderr and len(harness.gateway.requests) == 1
     quiet = harness.invoke(*args, "--quiet", "--force")
     assert quiet.exit_code == 0 and quiet.stderr == ""
+
+
+@pytest.mark.parametrize("case", ["missing-start", "numeric-speaker"])
+def test_sdk_segment_failures_save_and_skip_the_private_paid_result(
+    harness: Harness,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    case: str,
+) -> None:
+    clip = make_wav(tmp_path, "private-voice.wav", fill=255)
+    encoded = base64.urlsafe_b64encode(clip.read_bytes()).decode().rstrip("=")
+    segment: dict[str, JSONValue] = {
+        "type": "transcription_segment",
+        "end": 2,
+        "text": "Hi",
+        "speaker_id": "speaker_1",
+    }
+    if case == "numeric-speaker":
+        segment.update(start=1, speaker_id=17)
+    payload = {
+        "model": "voxtral-mini-transcribe-3",
+        "usage": {},
+        "language": None,
+        "text": "fallback",
+        "segments": [segment],
+    }
+    calls = 0
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        nonlocal calls
+        calls += 1
+        return httpx2.Response(
+            200,
+            json={
+                **payload,
+                "speaker_references": {"Hidden": encoded},
+                "echo": {encoded[:64]: json.dumps({"Hidden": encoded}, indent=2)},
+                "extra": "config-secret",
+            },
+        )
+
+    _use_mock_transport(monkeypatch, handle)
+    monkeypatch.setenv("MISTRAL_DEBUG", "1")
+    caplog.set_level(logging.DEBUG)
+    args = [str(make_audio(tmp_path)), "--speaker", f"Hidden={clip}", "--stdout", "--debug"]
+    result = harness.invoke(*args)
+    assert result.exit_code == 0, result.stderr[:500]
+    assert result.stderr.count("Warning:") == 1
+    assert ("fallback" if case == "missing-start" else "]:** Hi") in result.stdout
+    saved = next(harness.output_root.rglob("*.json")).read_text("utf-8")
+    assert json.loads(saved)["response"] == {
+        **payload,
+        "echo": {"[REDACTED]": "[REDACTED]"},
+        "extra": "[REDACTED]",
+    }
+    index = (harness.output_root / "index.ndjson").read_text("utf-8")
+    assert len(index.splitlines()) == 1
+    rerun = harness.invoke(*args)
+    assert rerun.exit_code == 0 and rerun.stdout == result.stdout
+    assert "Skipping duplicate:" in rerun.stderr and calls == 1
+    for private in (clip.name, "Hidden", "RIFF", encoded[:32], "config-secret"):
+        assert private not in result.output + rerun.output + saved + index + caplog.text
 
 
 def test_speaker_mixed_local_sources_no_save(harness: Harness, tmp_path: Path) -> None:

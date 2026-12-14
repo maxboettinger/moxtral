@@ -7,6 +7,7 @@ import logging
 import traceback
 import warnings
 from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import replace
 from email import policy
@@ -14,8 +15,10 @@ from email.message import MIMEPart
 from email.parser import BytesParser
 from io import BufferedReader
 from pathlib import Path
+from threading import Event
 from types import TracebackType
 from typing import Self, cast
+from unittest.mock import Mock
 from urllib.parse import parse_qs
 
 import httpx2
@@ -24,6 +27,7 @@ from conftest import ANNOTATED_OCR_RESPONSE, make_audio, make_wav, wav_bytes
 from mistralai.client import Mistral
 from mistralai.client.errors import SDKError
 from mistralai.client.utils.retries import RetryConfig
+from opentelemetry import trace
 
 from moxtral.errors import (
     ApiError,
@@ -1179,6 +1183,56 @@ def test_failures_without_references_keep_their_detail(
     assert "Body: " in diagnostics()
 
 
+def test_reference_errors_never_reach_global_telemetry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, diagnostics: Callable[[], str]
+) -> None:
+    provider = Mock(spec=trace.TracerProvider)
+    start_span = provider.get_tracer.return_value.start_span
+    monkeypatch.setattr(trace, "get_tracer_provider", lambda: provider)
+    monkeypatch.setenv("MISTRAL_SDK_TELEMETRY", "global")
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        message = _ALICE_CLIP[:64] if b"speaker_references" in request.content else "ordinary"
+        return httpx2.Response(422, json={"object": "error", "message": message})
+
+    gateway = _transport_gateway(handle)
+    with pytest.raises(ApiError) as raised:
+        gateway.transcribe(_speaker_request(tmp_path))
+    assert raised.value.status_code == 422
+    _assert_private(str(start_span.return_value.method_calls) + diagnostics())
+    assert not start_span.called
+
+    with pytest.raises(SDKError):
+        gateway.transcribe(_speaker_request(tmp_path, ()))
+    assert "ordinary" in str(start_span.return_value.add_event.call_args)
+
+
+@pytest.mark.parametrize("case", ["syntax", "usage", "model", "language", "empty", "no-text"])
+def test_recovery_rejects_bad_transcripts_even_with_invalid_segments(
+    tmp_path: Path, diagnostics: Callable[[], str], case: str
+) -> None:
+    payload = _speaker_payload(segments=[{"text": _PRIVATE}], extra=_ALICE_CLIP)
+    if case == "no-text":
+        del payload["text"]
+    elif case == "empty":
+        payload["text"] = "  "
+    elif case != "syntax":
+        payload[case] = [_PRIVATE]
+    body = json.dumps(payload) + ("!" if case == "syntax" else "")
+    calls = 0
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        nonlocal calls
+        calls += 1
+        return httpx2.Response(200, text=body, headers={"content-type": "application/json"})
+
+    with pytest.raises(ApiError) as raised:
+        _transport_gateway(handle).transcribe(_speaker_request(tmp_path, retries=1))
+    assert calls == 1
+    assert raised.value.status_code == 200
+    _assert_private(format_debug_exception(raised.value) + diagnostics())
+
+
 @pytest.mark.parametrize("stage", ["create", "enter", "dump", "shape", "exit"])
 def test_client_failures_with_references_are_private(tmp_path: Path, stage: str) -> None:
     def fail_at(current: str) -> None:
@@ -1239,7 +1293,7 @@ def test_default_client_gets_a_silent_logger_for_references(
     monkeypatch.setenv("MISTRAL_DEBUG", "1")
     clients = [FakeClient(response_payload={"text": ""}) for _ in range(2)]
     factory = FakeFactory(clients)
-    monkeypatch.setattr("moxtral.mistral_client.Mistral", factory)
+    monkeypatch.setattr("moxtral.mistral_client._DEFAULT_CLIENT_FACTORY", factory)
     gateway = MistralGateway("key")
 
     gateway.transcribe(_speaker_request(tmp_path))
@@ -1284,6 +1338,109 @@ def test_echoed_references_are_removed_from_the_response(tmp_path: Path) -> None
         },
         speakers={"Alice": 1.5, "Sam Lee": "present"},
     )
+
+
+def test_formatted_maps_and_clip_fragments_are_private(tmp_path: Path) -> None:
+    hidden = 'Jörg "{青}"'
+    wav = wav_bytes(fill=255)
+    encoded = base64.b64encode(wav).decode()
+    urlsafe = base64.urlsafe_b64encode(wav).decode().rstrip("=")
+    references = (SpeakerReference(hidden, wav), _REFERENCES[0])
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        (part,) = _multipart_parts(request, "speaker_references")
+        clips = json.loads(cast(bytes, part.get_payload(decode=True)))
+        pretty = json.dumps(clips, sort_keys=True, indent=2, ensure_ascii=False)
+        spaced = json.dumps({hidden: urlsafe, "Alice": _ALICE_CLIP[:64]})
+        escaped = json.dumps({hidden: encoded}).replace("/", r"\/")
+        truncated = json.dumps({hidden: encoded[:64] + "..."})
+        return httpx2.Response(
+            200,
+            json=_speaker_payload(
+                text=f"Alice said {pretty}, then {spaced}.",
+                extra=[
+                    {pretty: f"prefix {encoded[:24]}..."},
+                    {hidden: urlsafe, "Alice": _ALICE_CLIP[:64], "id": "keep"},
+                    {f"key {urlsafe[:83]}": f"full {urlsafe}!"},
+                    f"unpadded {encoded.rstrip('=')}, short {urlsafe[:96]}",
+                    'Alice said {"Alice": "present"} and UklGR is a short string.',
+                    f'keep {{"status": "[REDACTED]"}} beside {encoded[:16]}',
+                    f"maps {escaped} and {truncated}",
+                ],
+            ),
+        )
+
+    result = _transport_gateway(handle).transcribe(_speaker_request(tmp_path, references))
+    assert result == _speaker_payload(
+        text="Alice said [REDACTED], then [REDACTED].",
+        extra=[
+            {"[REDACTED]": "prefix [REDACTED]..."},
+            {"id": "keep"},
+            {"key [REDACTED]": "full [REDACTED]!"},
+            "unpadded [REDACTED], short [REDACTED]",
+            'Alice said {"Alice": "present"} and UklGR is a short string.',
+            'keep {"status": "[REDACTED]"} beside [REDACTED]',
+            "maps [REDACTED] and [REDACTED]",
+        ],
+    )
+
+
+def test_redacted_keys_stay_distinct_without_growing_with_each_collision(tmp_path: Path) -> None:
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        keys = {_ALICE_CLIP[:size]: size for size in range(32, 288)}
+        return httpx2.Response(200, json=_speaker_payload(extra=keys))
+
+    result = _transport_gateway(handle).transcribe(_speaker_request(tmp_path))
+    extra = result["extra"]
+    assert isinstance(extra, dict)
+    assert list(extra.values()) == list(range(32, 288))
+    assert all(len(key) < 32 for key in extra)
+
+
+def test_overlapping_private_calls_restore_diagnostics_after_failures(
+    tmp_path: Path, diagnostics: Callable[[], str]
+) -> None:
+    first_inside = Event()
+    second_inside = Event()
+    first_done = Event()
+    request = _speaker_request(tmp_path)
+    log = logging.getLogger("moxtral-test")
+    previous = logging.root.manager.disable
+    filters = warnings.filters
+
+    def second(**kwargs: object) -> FakeClient:
+        second_inside.set()
+        assert first_done.wait(5)
+        log.error(_PRIVATE)
+        warnings.warn(_PRIVATE, stacklevel=1)
+        raise RuntimeError(_PRIVATE)
+
+    def first(**kwargs: object) -> FakeClient:
+        # A serialized gateway may defer the second call until this one exits.
+        first_inside.set()
+        second_inside.wait(0.25)
+        raise KeyboardInterrupt
+
+    def run_first() -> None:
+        try:
+            with pytest.raises(KeyboardInterrupt):
+                MistralGateway("key", client_factory=first).transcribe(request)
+        finally:
+            first_done.set()
+
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(run_first)
+            assert first_inside.wait(5)
+            with pytest.raises(MoxtralError):
+                MistralGateway("key", client_factory=second).transcribe(request)
+            pending.result()
+        assert diagnostics() == ""
+        assert logging.root.manager.disable == previous
+        assert warnings.filters is filters
+    finally:
+        logging.disable(previous)
+        warnings.filters = filters
 
 
 def test_interrupt_during_a_reference_call_propagates(
