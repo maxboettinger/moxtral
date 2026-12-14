@@ -2,19 +2,22 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
+import stat
 import tempfile
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 
 from moxtral import __version__
-from moxtral.config import create_private_directories
+from moxtral.config import create_private_directories, data_dir
 from moxtral.errors import PersistenceError
 from moxtral.formatters import build_envelope, serialize_json
 from moxtral.models import ApiResult, Operation, OutputFormat, SavedResult, utc_now
 
 _FALLBACK_NAME_MAX = 255
 _MAX_PRESERVED_EXTENSION_BYTES = 16
+_SAVED_NAME = re.compile(r"(\d{8}T\d{6}\.\d{6}Z)-(.+)", re.DOTALL)
 
 
 def get_cli_version() -> str:
@@ -139,6 +142,57 @@ def _candidate_destinations(
     return {extension: directory / f"{base_name}{extension}" for extension in extensions}
 
 
+def _copy_destinations(
+    directory: Path, names: dict[str, str], suffix: int, name_max: int
+) -> dict[str, Path]:
+    """Return the copy names of saved files, fitted to `name_max` as `save` fits them.
+
+    A collision suffix goes after the timestamp, as in `save`.
+    """
+    extensions = tuple(Path(name).suffix for name in names.values())
+    destinations: dict[str, Path] = {}
+    for key, name in names.items():
+        extension = Path(name).suffix
+        stem = name.removesuffix(extension)
+        match = _SAVED_NAME.fullmatch(stem)
+        if match is not None:
+            fitted = _candidate_destinations(
+                directory=directory,
+                timestamp=match[1],
+                suffix=suffix,
+                source_filename=match[2],
+                extensions=extensions,
+                name_max=name_max,
+            )
+            destinations[key] = fitted[extension]
+        elif suffix == 0:
+            destinations[key] = directory / name
+        else:
+            counter = f"-{suffix}{extension}"
+            byte_limit = name_max - len(counter.encode("utf-8"))
+            destinations[key] = directory / f"{_fit_source_filename(stem, byte_limit)}{counter}"
+    return destinations
+
+
+def _holds(path: Path, content: bytes) -> bool | None:
+    """Return None if the name is free, else whether a regular file there holds `content`.
+
+    Only a regular file can count as the copy. A symlink or a named pipe is a collision,
+    and reading a named pipe would block. Any other `lstat` error propagates, because it
+    would recur for every name.
+    """
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(mode):
+        return False
+    try:
+        return path.read_bytes() == content
+    except OSError:
+        return False
+
+
 def _is_within(path: Path, directory: Path) -> bool:
     """Return whether `path` is `directory` or lies below it."""
     try:
@@ -150,6 +204,19 @@ def _is_within(path: Path, directory: Path) -> bool:
         return False
 
 
+def read_saved(saved: SavedResult) -> dict[str, bytes]:
+    """Read the saved files, keyed "markdown" and "json" like the fields of `saved`."""
+    contents: dict[str, bytes] = {}
+    for key, path in (("markdown", saved.markdown), ("json", saved.json)):
+        if path is None:
+            continue
+        try:
+            contents[key] = path.read_bytes()
+        except OSError as error:
+            raise PersistenceError(f"Could not read saved result '{path}': {error}.") from error
+    return contents
+
+
 class ResultStore:
     def __init__(
         self,
@@ -157,13 +224,51 @@ class ResultStore:
         clock: Callable[[], datetime] = utc_now,
         version: Callable[[], str] = get_cli_version,
     ) -> None:
-        self._base_dir = Path("~/.moxtral").expanduser() if base_dir is None else base_dir
+        self._base_dir = data_dir() if base_dir is None else base_dir
         self._clock = clock
         self._version = version
 
     @property
     def base_dir(self) -> Path:
         return self._base_dir
+
+    def _create_directory(self, operation: Operation, output_dir: Path | None) -> Path:
+        directory = output_dir or (
+            self._base_dir / ("ocr" if operation is Operation.OCR else "transcriptions")
+        )
+        try:
+            if output_dir is None and os.name == "posix":
+                create_private_directories(directory)
+            else:
+                if os.name == "posix":
+                    base = data_dir()
+                    if _is_within(directory, base):
+                        create_private_directories(base)
+                directory.mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            raise PersistenceError(
+                f"Could not create result directory '{directory}': {error}."
+            ) from error
+        return directory
+
+    def prepare(self, operation: Operation, output_dir: Path | None = None) -> None:
+        """Create the result directory and prove that it takes files.
+
+        Call this before a paid request, so that a bad directory costs nothing.
+        """
+        directory = self._create_directory(operation, output_dir)
+        probes: list[Path] = []
+        try:
+            probe = _write_temp_file(b"", directory)
+            probes.append(probe)
+            # `save` publishes its files with hard links, which some file systems lack.
+            linked = probe.with_name(f"{probe.name}.link")
+            os.link(probe, linked)
+            probes.append(linked)
+        except OSError as error:
+            raise PersistenceError(f"Could not save results in '{directory}': {error}.") from error
+        finally:
+            _unlink_quietly(probes)
 
     def save(
         self,
@@ -200,22 +305,7 @@ class ResultStore:
             except (TypeError, ValueError, UnicodeError) as error:
                 raise PersistenceError(f"Could not serialize result JSON: {error}.") from error
 
-        destination_dir = output_dir or (
-            self._base_dir / ("ocr" if result.operation is Operation.OCR else "transcriptions")
-        )
-        try:
-            if output_dir is None and os.name == "posix":
-                create_private_directories(destination_dir)
-            else:
-                if os.name == "posix":
-                    default_base = Path("~/.moxtral").expanduser()
-                    if _is_within(destination_dir, default_base):
-                        create_private_directories(default_base)
-                destination_dir.mkdir(parents=True, exist_ok=True)
-        except OSError as error:
-            raise PersistenceError(
-                f"Could not create result directory '{destination_dir}': {error}."
-            ) from error
+        destination_dir = self._create_directory(result.operation, output_dir)
 
         name_max = _name_max(destination_dir)
         temps: dict[str, Path] = {}
@@ -255,5 +345,47 @@ class ResultStore:
                         json=destinations.get(".json"),
                     )
                 suffix += 1
+        finally:
+            _unlink_quietly(temps.values())
+
+    def copy(
+        self,
+        operation: Operation,
+        saved: SavedResult,
+        contents: Mapping[str, bytes],
+        output_dir: Path,
+    ) -> SavedResult:
+        """Copy saved result files into `output_dir` under their names, never overwriting.
+
+        `contents` is what `read_saved(saved)` returned. A file of that name with the same
+        content counts as the copy. Other content moves every file of the pair to the next
+        collision suffix.
+        """
+        files = {
+            key: path
+            for key, path in (("markdown", saved.markdown), ("json", saved.json))
+            if path is not None
+        }
+        directory = self._create_directory(operation, output_dir)
+        names = {key: path.name for key, path in files.items()}
+        name_max = _name_max(directory)
+        temps: dict[str, Path] = {}
+        try:
+            suffix = 0
+            while True:
+                destinations = _copy_destinations(directory, names, suffix, name_max)
+                held = {key: _holds(path, contents[key]) for key, path in destinations.items()}
+                if False not in held.values():
+                    missing = {key: path for key, path in destinations.items() if held[key] is None}
+                    for key in missing:
+                        if key not in temps:
+                            temps[key] = _write_temp_file(contents[key], directory)
+                    if _link_into_place(temps, missing):
+                        return SavedResult(
+                            markdown=destinations.get("markdown"), json=destinations.get("json")
+                        )
+                suffix += 1
+        except OSError as error:
+            raise PersistenceError(f"Could not copy result to '{directory}': {error}.") from error
         finally:
             _unlink_quietly(temps.values())

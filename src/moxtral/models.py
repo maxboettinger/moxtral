@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -222,9 +222,8 @@ def _timeout_milliseconds(timeout_seconds: float) -> int:
     return math.ceil(timeout_ms)
 
 
-def build_ocr_request(
+def ocr_request_factory(
     *,
-    source: InputSource,
     model: str,
     pages: str | None = None,
     table_format: TableFormat | None = None,
@@ -237,7 +236,8 @@ def build_ocr_request(
     confidence: Confidence | None = None,
     retries: int = DEFAULT_RETRIES,
     timeout_seconds: float = 300,
-) -> OcrRequest:
+) -> Callable[[InputSource], OcrRequest]:
+    """Validate the OCR options once and return a builder that adds the source."""
     _validate_model(model)
     normalized_pages = _normalize_pages(pages)
 
@@ -251,27 +251,30 @@ def build_ocr_request(
     if not include_images and (image_limit is not None or image_min_size is not None):
         raise InputError("--image-limit and --image-min-size require --include-images.")
     _validate_retries(retries)
+    timeout_ms = _timeout_milliseconds(timeout_seconds)
 
-    return OcrRequest(
-        source=source,
-        model=model,
-        pages=normalized_pages,
-        table_format=table_format,
-        extract_header=extract_header,
-        extract_footer=extract_footer,
-        include_images=include_images,
-        image_limit=image_limit,
-        image_min_size=image_min_size,
-        include_blocks=include_blocks,
-        confidence=confidence,
-        retries=retries,
-        timeout_ms=_timeout_milliseconds(timeout_seconds),
-    )
+    def build(source: InputSource) -> OcrRequest:
+        return OcrRequest(
+            source=source,
+            model=model,
+            pages=normalized_pages,
+            table_format=table_format,
+            extract_header=extract_header,
+            extract_footer=extract_footer,
+            include_images=include_images,
+            image_limit=image_limit,
+            image_min_size=image_min_size,
+            include_blocks=include_blocks,
+            confidence=confidence,
+            retries=retries,
+            timeout_ms=timeout_ms,
+        )
+
+    return build
 
 
-def build_transcription_request(
+def transcription_request_factory(
     *,
-    source: InputSource,
     model: str,
     language: str | None = None,
     temperature: float | None = None,
@@ -280,7 +283,8 @@ def build_transcription_request(
     timestamps: tuple[TimestampGranularity, ...] = (),
     retries: int = DEFAULT_RETRIES,
     timeout_seconds: float = 300,
-) -> TranscriptionRequest:
+) -> Callable[[InputSource], TranscriptionRequest]:
+    """Validate the transcription options once and return a builder that adds the source."""
     _validate_model(model)
 
     if language is not None and not language.strip():
@@ -310,15 +314,19 @@ def build_transcription_request(
             raise InputError("--timestamps word is not supported by Voxtral 3 models; use segment.")
         if diarize and "segment" not in unique_timestamps:
             unique_timestamps.append("segment")
+    timeout_ms = _timeout_milliseconds(timeout_seconds)
 
-    return TranscriptionRequest(
-        source=source,
-        model=model,
-        language=language,
-        temperature=temperature,
-        diarize=diarize,
-        context_bias=context_bias,
-        timestamps=tuple(unique_timestamps),
-        retries=retries,
-        timeout_ms=_timeout_milliseconds(timeout_seconds),
-    )
+    def build(source: InputSource) -> TranscriptionRequest:
+        return TranscriptionRequest(
+            source=source,
+            model=model,
+            language=language,
+            temperature=temperature,
+            diarize=diarize,
+            context_bias=context_bias,
+            timestamps=tuple(unique_timestamps),
+            retries=retries,
+            timeout_ms=timeout_ms,
+        )
+
+    return build

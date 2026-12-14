@@ -1,3 +1,4 @@
+import errno
 import json
 import os
 from datetime import UTC, datetime, timedelta, timezone
@@ -13,9 +14,10 @@ from moxtral.models import (
     JSONMapping,
     Operation,
     OutputFormat,
+    SavedResult,
     SourceKind,
 )
-from moxtral.storage import ResultStore
+from moxtral.storage import ResultStore, read_saved
 
 
 def fixed_clock() -> datetime:
@@ -450,3 +452,204 @@ def test_save_to_the_default_base_itself_creates_it_privately(
         os.umask(previous)
 
     assert base.stat().st_mode & 0o777 == 0o700
+
+
+def _saved_pair(directory: Path, name: str = "20260702T123456.123456Z-input.pdf") -> SavedResult:
+    directory.mkdir(parents=True, exist_ok=True)
+    markdown = directory / f"{name}.md"
+    json_path = directory / f"{name}.json"
+    markdown.write_text("# saved", encoding="utf-8")
+    json_path.write_text("{}\n", encoding="utf-8")
+    return SavedResult(markdown=markdown, json=json_path)
+
+
+def _copy(saved: SavedResult, output_dir: Path) -> SavedResult:
+    return ResultStore().copy(Operation.OCR, saved, read_saved(saved), output_dir)
+
+
+def test_copy_keeps_the_names_privately_and_leaves_no_temp_file(tmp_path: Path) -> None:
+    saved = _saved_pair(tmp_path / "saved")
+    output_dir = tmp_path / "out"
+
+    copies = _copy(saved, output_dir)
+
+    assert copies == SavedResult(
+        markdown=output_dir / "20260702T123456.123456Z-input.pdf.md",
+        json=output_dir / "20260702T123456.123456Z-input.pdf.json",
+    )
+    assert sorted(path.name for path in output_dir.iterdir()) == [
+        "20260702T123456.123456Z-input.pdf.json",
+        "20260702T123456.123456Z-input.pdf.md",
+    ]
+    assert copies.markdown is not None
+    assert copies.markdown.read_text(encoding="utf-8") == "# saved"
+    if os.name == "posix":
+        assert copies.markdown.stat().st_mode & 0o777 == 0o600
+
+
+def test_copy_counts_a_file_with_the_same_content_and_writes_nothing(tmp_path: Path) -> None:
+    saved = _saved_pair(tmp_path / "saved")
+    first = _copy(saved, tmp_path / "out")
+    assert first.markdown is not None
+    inode = first.markdown.stat().st_ino
+
+    again = _copy(saved, tmp_path / "out")
+    in_place = _copy(saved, tmp_path / "saved")
+
+    assert again == first
+    assert first.markdown.stat().st_ino == inode
+    assert in_place == saved
+    assert len(list((tmp_path / "saved").iterdir())) == 2
+
+
+def test_copy_uses_one_collision_suffix_for_both_files_of_a_pair(tmp_path: Path) -> None:
+    saved = _saved_pair(tmp_path / "saved")
+    output_dir = tmp_path / "out"
+    output_dir.mkdir()
+    (output_dir / "20260702T123456.123456Z-input.pdf.json").write_text("other", encoding="utf-8")
+
+    copies = _copy(saved, output_dir)
+
+    assert copies == SavedResult(
+        markdown=output_dir / "20260702T123456.123456Z-1-input.pdf.md",
+        json=output_dir / "20260702T123456.123456Z-1-input.pdf.json",
+    )
+    assert (output_dir / "20260702T123456.123456Z-input.pdf.json").read_text() == "other"
+    assert not (output_dir / "20260702T123456.123456Z-input.pdf.md").exists()
+
+
+def test_copy_of_one_format_leaves_the_other_out(tmp_path: Path) -> None:
+    saved = _saved_pair(tmp_path / "saved")
+
+    copies = _copy(SavedResult(json=saved.json), tmp_path / "out")
+
+    assert copies.markdown is None
+    assert [path.name for path in (tmp_path / "out").iterdir()] == [
+        "20260702T123456.123456Z-input.pdf.json"
+    ]
+
+
+def test_read_saved_of_a_missing_file_fails(tmp_path: Path) -> None:
+    saved = _saved_pair(tmp_path / "saved")
+    assert saved.json is not None
+    saved.json.unlink()
+
+    with pytest.raises(PersistenceError, match="Could not read saved result"):
+        read_saved(saved)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX directory modes")
+def test_save_uses_moxtral_home_and_keeps_its_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "shared"
+    home.mkdir()
+    home.chmod(0o755)
+    monkeypatch.setenv("MOXTRAL_HOME", str(home))
+
+    saved = ResultStore(clock=fixed_clock).save(make_result(), "ocr", OutputFormat.MD)
+
+    assert saved.markdown is not None
+    assert saved.markdown.parent == home / "ocr"
+    assert home.stat().st_mode & 0o777 == 0o755
+    assert (home / "ocr").stat().st_mode & 0o777 == 0o700
+    assert not (tmp_path / ".moxtral").exists()
+
+
+def test_prepare_fails_when_the_directory_takes_no_hard_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse_link(source: object, destination: object) -> None:
+        raise OSError(errno.EPERM, "hard links are not supported")
+
+    monkeypatch.setattr(storage.os, "link", refuse_link)
+
+    with pytest.raises(PersistenceError, match="hard links are not supported"):
+        ResultStore().prepare(Operation.OCR, tmp_path / "out")
+
+    assert list((tmp_path / "out").iterdir()) == []
+
+
+def test_prepare_leaves_no_probe_file(tmp_path: Path) -> None:
+    ResultStore().prepare(Operation.OCR, tmp_path / "out")
+
+    assert list((tmp_path / "out").iterdir()) == []
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX symlinks")
+def test_copy_does_not_count_a_symlink_as_the_copy(tmp_path: Path) -> None:
+    saved = _saved_pair(tmp_path / "saved")
+    assert saved.markdown is not None
+    output_dir = tmp_path / "out"
+    output_dir.mkdir()
+    (output_dir / saved.markdown.name).symlink_to(saved.markdown)
+
+    copies = _copy(saved, output_dir)
+
+    assert copies.markdown == output_dir / "20260702T123456.123456Z-1-input.pdf.md"
+    assert not copies.markdown.is_symlink()
+
+
+@pytest.mark.skipif(
+    os.name != "posix" or os.geteuid() == 0, reason="needs a directory that cannot be searched"
+)
+def test_copy_into_a_directory_that_cannot_be_searched_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    saved = _saved_pair(tmp_path / "saved")
+    contents = read_saved(saved)
+    output_dir = tmp_path / "out"
+    output_dir.mkdir()
+    destinations = storage._copy_destinations
+    tried: list[int] = []
+
+    def bounded(directory: Path, names: dict[str, str], suffix: int, name_max: int) -> object:
+        tried.append(suffix)
+        if len(tried) > 5:
+            raise AssertionError("copy keeps trying new names")
+        return destinations(directory, names, suffix, name_max)
+
+    monkeypatch.setattr(storage, "_copy_destinations", bounded)
+    output_dir.chmod(0o600)
+    try:
+        with pytest.raises(PersistenceError, match="Could not copy result"):
+            ResultStore().copy(Operation.OCR, saved, contents, output_dir)
+    finally:
+        output_dir.chmod(0o700)
+
+    assert tried == [0]
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="named pipes need POSIX")
+def test_copy_treats_a_named_pipe_as_a_collision(tmp_path: Path) -> None:
+    saved = _saved_pair(tmp_path / "saved")
+    assert saved.markdown is not None
+    output_dir = tmp_path / "out"
+    output_dir.mkdir()
+    os.mkfifo(output_dir / saved.markdown.name)
+
+    copies = _copy(saved, output_dir)
+
+    assert copies.markdown == output_dir / "20260702T123456.123456Z-1-input.pdf.md"
+
+
+def test_copy_with_a_collision_suffix_fits_a_long_saved_name(tmp_path: Path) -> None:
+    filename = f"{'a' * 230}.pdf"
+    saved = ResultStore(clock=fixed_clock, version=lambda: "v").save(
+        make_result(filename=filename), "saved", OutputFormat.BOTH, tmp_path / "saved"
+    )
+    assert saved.markdown is not None
+    assert saved.json is not None
+    output_dir = tmp_path / "out"
+    output_dir.mkdir()
+    (output_dir / saved.markdown.name).write_text("other", encoding="utf-8")
+
+    copies = _copy(saved, output_dir)
+
+    assert copies.markdown is not None
+    assert copies.json is not None
+    for path in (copies.markdown, copies.json):
+        assert len(path.name.encode("utf-8")) <= 255
+        assert "Z-1-" in path.name
+        assert path.name.removesuffix(path.suffix).endswith(".pdf")
+    assert copies.markdown.read_text(encoding="utf-8") == "saved"

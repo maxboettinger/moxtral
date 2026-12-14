@@ -13,8 +13,9 @@ from moxtral.cli.common import (
     safe_terminal_text,
     write_debug_exception,
 )
+from moxtral.cli.options import global_options
 from moxtral.config import ConfigStore
-from moxtral.errors import ConfigError
+from moxtral.errors import EXIT_SETUP, ConfigError
 
 if TYPE_CHECKING:
     from moxtral.cli.main import AppContext
@@ -45,10 +46,13 @@ class _ConfigReadCommand(click.Command):
         try:
             return super().parse_args(ctx, args)
         except click.UsageError:
-            raise click.UsageError("This command takes no arguments or options.", ctx) from None
+            raise click.UsageError(
+                "This command accepts only --config, --debug and --help.", ctx
+            ) from None
 
 
 @click.group(cls=_ConfigGroup, short_help="Manage CLI configuration.")
+@global_options
 def config() -> None:
     """Manage CLI configuration."""
 
@@ -70,6 +74,10 @@ class _SettingName(click.Choice[str]):
         return str(value)
 
 
+class _ConfigSetupError(click.ClickException):
+    exit_code = EXIT_SETUP
+
+
 def _raise_config_error(
     context: AppContext,
     error: ConfigError,
@@ -84,11 +92,11 @@ def _raise_config_error(
             secrets=secrets,
             debug_context=debug_context,
         )
-    raise click.ClickException(safe_terminal_text(str(error), secrets)) from error
+    raise _ConfigSetupError(safe_terminal_text(str(error), secrets)) from error
 
 
 def _stdin_is_terminal() -> bool:
-    return bool(sys.stdin.isatty())
+    return sys.stdin is not None and bool(sys.stdin.isatty())
 
 
 @config.command(
@@ -105,6 +113,7 @@ def _stdin_is_terminal() -> bool:
     is_flag=True,
     help="Read the value from standard input.",
 )
+@global_options
 @click.pass_context
 def set_value(context: click.Context, name: str, read_stdin: bool) -> None:
     """Set a configuration value."""
@@ -130,16 +139,24 @@ def set_value(context: click.Context, name: str, read_stdin: bool) -> None:
         if "\r" in value or "\n" in value:
             raise click.ClickException("Standard input must contain a single line.")
     else:
+        if not _stdin_is_terminal():
+            raise click.UsageError(
+                "Standard input is not a terminal. Use `moxtral config set api-key --stdin`.",
+                ctx=context,
+            )
         value = click.prompt(
             "API key",
             hide_input=True,
             confirmation_prompt=True,
         )
 
+    if not value.strip():
+        raise click.ClickException(f"{name} must not be blank.")
+
     try:
         ConfigStore(app_context.config_path).set(name, value)
     except ConfigError as error:
-        secrets = extend_secrets(candidate_secrets(app_context), value)
+        secrets = extend_secrets(candidate_secrets(*app_context.secret_config_paths), value)
         _raise_config_error(
             app_context,
             error,
@@ -151,6 +168,7 @@ def set_value(context: click.Context, name: str, read_stdin: bool) -> None:
 
 
 @config.command("show", cls=_ConfigReadCommand)
+@global_options
 @click.pass_obj
 def show(context: AppContext) -> None:
     """Show configuration with secrets redacted."""
@@ -160,7 +178,7 @@ def show(context: AppContext) -> None:
         _raise_config_error(
             context,
             error,
-            secrets=candidate_secrets(context),
+            secrets=candidate_secrets(*context.secret_config_paths),
             debug_context="showing configuration",
         )
 
@@ -172,6 +190,7 @@ def show(context: AppContext) -> None:
     context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
 )
 @click.argument("name", type=_SettingName())
+@global_options
 @click.pass_context
 def unset(context: click.Context, name: str) -> None:
     """Remove a configuration value."""
@@ -186,7 +205,7 @@ def unset(context: click.Context, name: str) -> None:
         _raise_config_error(
             app_context,
             error,
-            secrets=candidate_secrets(app_context),
+            secrets=candidate_secrets(*app_context.secret_config_paths),
             debug_context=f"unsetting configuration {name}",
         )
 
@@ -197,8 +216,10 @@ def unset(context: click.Context, name: str) -> None:
 
 
 @config.command("path", cls=_ConfigReadCommand)
+@global_options
 @click.pass_obj
 def show_path(context: AppContext) -> None:
     """Print the effective configuration path."""
-    path = safe_terminal_text(str(context.config_path), candidate_secrets(context))
+    secrets = candidate_secrets(*context.secret_config_paths)
+    path = safe_terminal_text(str(context.config_path), secrets)
     context.consoles.write_stdout(f"{path}\n")

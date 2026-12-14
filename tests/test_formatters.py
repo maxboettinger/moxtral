@@ -12,6 +12,7 @@ from moxtral.formatters import (
     build_envelope,
     build_error_record,
     build_existing_result,
+    build_not_processed_record,
     build_ok_record,
     build_skipped_record,
     build_summary_record,
@@ -426,12 +427,22 @@ def test_build_dry_run_record_strips_sensitive_request_keys() -> None:
 
 
 def test_build_summary_record_shape() -> None:
-    assert build_summary_record(succeeded=2, failed=1, skipped=3) == {
+    assert build_summary_record(succeeded=2, failed=1, skipped=3, not_processed=4) == {
         "schema_version": RECORD_SCHEMA_VERSION,
         "status": "summary",
         "succeeded": 2,
         "failed": 1,
         "skipped": 3,
+        "not_processed": 4,
+    }
+
+
+def test_build_not_processed_record_shape() -> None:
+    assert build_not_processed_record(source="b.pdf", reason="interrupted") == {
+        "schema_version": 2,
+        "status": "not_processed",
+        "source": "b.pdf",
+        "reason": "interrupted",
     }
 
 
@@ -458,13 +469,16 @@ def test_build_skipped_record_shape() -> None:
         json_path=None,
         model="mistral-ocr-latest",
     )
-    record = build_skipped_record(source="doc.pdf", existing=existing)
+    record = build_skipped_record(
+        source="doc.pdf", existing=existing, saved_markdown="/out/a.md", saved_json=None
+    )
     assert record == {
         "schema_version": RECORD_SCHEMA_VERSION,
         "status": "skipped",
         "source": "doc.pdf",
         "reason": "duplicate",
         "existing": existing,
+        "saved": {"markdown": "/out/a.md", "json": None},
     }
 
 

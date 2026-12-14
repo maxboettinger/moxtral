@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING
 
 import click
 
+from moxtral.cli.options import global_options
 from moxtral.formatters import serialize_json
 from moxtral.schema import record_schema
 
@@ -19,6 +20,7 @@ if TYPE_CHECKING:
     is_flag=True,
     help="Print the JSON Schema describing --json output records.",
 )
+@global_options
 @click.pass_obj
 def agent(context: AppContext, show_schema: bool) -> None:
     """Print agent-oriented usage documentation for this CLI."""

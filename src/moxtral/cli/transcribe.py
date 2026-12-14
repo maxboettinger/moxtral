@@ -5,14 +5,21 @@ from typing import TYPE_CHECKING, cast
 
 import click
 
-from moxtral.cli.runner import BatchPlan, batch_options, build_batch_options, run_batch
+from moxtral.cli.options import global_options
+from moxtral.cli.runner import (
+    BatchPlan,
+    batch_options,
+    build_batch_options,
+    run_batch,
+    validate_options,
+)
 from moxtral.formatters import format_transcription_markdown
 from moxtral.models import (
     DEFAULT_TRANSCRIPTION_MODEL,
     Operation,
     TimestampGranularity,
     TranscriptionRequest,
-    build_transcription_request,
+    transcription_request_factory,
     transcription_request_metadata,
 )
 from moxtral.services.transcription import (
@@ -43,11 +50,12 @@ def create_result_store() -> ResultStore:
     epilog="\b\nExamples:\n  moxtral transcribe audio.mp3\n"
     "  moxtral transcribe --timestamps segment audio.mp3\n\n"
     "\b\nExit codes:\n"
-    "  0  Success.\n"
-    "  1  At least one source failed.\n"
-    "  2  Usage error.\n"
-    "  3  Setup failed, such as a missing API key or unreadable config.\n\n"
-    "Place --debug and --config before the command.",
+    "  0    Success.\n"
+    "  1    At least one source failed.\n"
+    "  2    Usage error.\n"
+    "  3    Setup failed, such as a missing API key or unreadable config.\n"
+    "  130  Interrupted (Ctrl-C).\n\n"
+    "Use --debug and --config before or after the command.",
 )
 @click.argument("sources", metavar="SOURCE...", nargs=-1, required=True)
 @click.option(
@@ -87,6 +95,7 @@ def create_result_store() -> ResultStore:
     ),
 )
 @batch_options(stdout_help="Also write transcription Markdown to standard output.")
+@global_options
 @click.pass_obj
 def transcribe(
     context: AppContext,
@@ -112,18 +121,20 @@ def transcribe(
     """Transcribe local audio files or HTTP(S) URLs into text."""
     selected_timestamps = cast("tuple[TimestampGranularity, ...]", timestamps)
 
+    with_source = validate_options(
+        transcription_request_factory,
+        model=model,
+        language=language,
+        temperature=temperature,
+        diarize=diarize,
+        context_bias=context_bias,
+        timestamps=selected_timestamps,
+        timeout_seconds=timeout,
+        retries=retries,
+    )
+
     def build_request(source_value: str) -> TranscriptionRequest:
-        return build_transcription_request(
-            source=resolve_source(source_value, Operation.TRANSCRIPTION),
-            model=model,
-            language=language,
-            temperature=temperature,
-            diarize=diarize,
-            context_bias=context_bias,
-            timestamps=selected_timestamps,
-            timeout_seconds=timeout,
-            retries=retries,
-        )
+        return with_source(resolve_source(source_value, Operation.TRANSCRIPTION))
 
     output, dedupe = build_batch_options(
         output_dir=output_dir,

@@ -263,10 +263,10 @@ def test_invalid_source_fails_without_gateway_call(
 
 
 @pytest.mark.parametrize(
-    ("source_exists", "arguments", "message"),
+    ("source_exists", "arguments", "message", "exit_code"),
     [
-        (False, (), "does not exist"),
-        (True, ("--pages", "4-2"), "ascending"),
+        (False, (), "does not exist", 1),
+        (True, ("--pages", "4-2"), "ascending", 2),
     ],
 )
 def test_invalid_input_is_reported_before_missing_api_key_or_runtime_creation(
@@ -275,6 +275,7 @@ def test_invalid_input_is_reported_before_missing_api_key_or_runtime_creation(
     source_exists: bool,
     arguments: tuple[str, ...],
     message: str,
+    exit_code: int,
 ) -> None:
     source = tmp_path / "source.pdf"
     if source_exists:
@@ -300,7 +301,7 @@ def test_invalid_input_is_reported_before_missing_api_key_or_runtime_creation(
         env={"MISTRAL_API_KEY": ""},
     )
 
-    assert result.exit_code == 1
+    assert result.exit_code == exit_code
     assert message in result.stderr
     assert "No API key configured" not in result.stderr
     assert gateway_factory_called is False
@@ -623,7 +624,7 @@ def test_json_emits_one_record_per_source_and_summary(
     assert [record["status"] for record in records] == ["ok", "ok", "summary"]
 
     first_record = records[0]
-    assert first_record["schema_version"] == 1
+    assert first_record["schema_version"] == 2
     assert first_record["source"] == str(first)
     envelope = cast("dict[str, JSONValue]", first_record["envelope"])
     assert envelope["schema_version"] == 1
@@ -633,11 +634,12 @@ def test_json_emits_one_record_per_source_and_summary(
     assert Path(cast(str, saved["json"])).is_file()
 
     assert records[-1] == {
-        "schema_version": 1,
+        "schema_version": 2,
         "status": "summary",
         "succeeded": 2,
         "failed": 0,
         "skipped": 0,
+        "not_processed": 0,
     }
 
 
@@ -657,11 +659,12 @@ def test_json_reports_failures_in_band_and_exits_1(
     assert isinstance(error["message"], str) and error["message"]
     assert error["status_code"] is None
     assert records[-1] == {
-        "schema_version": 1,
+        "schema_version": 2,
         "status": "summary",
         "succeeded": 1,
         "failed": 1,
         "skipped": 0,
+        "not_processed": 0,
     }
 
 
@@ -694,9 +697,10 @@ def test_json_missing_api_key_emits_setup_error_record(
 
     assert result.exit_code == 3
     records = parse_ndjson(result.stdout)
-    assert len(records) == 1
-    assert records[0]["status"] == "error"
+    assert [record["status"] for record in records] == ["error", "not_processed", "summary"]
     assert records[0]["source"] is None
+    assert records[1]["reason"] == "setup_error"
+    assert records[2]["not_processed"] == 1
     error = cast("dict[str, JSONValue]", records[0]["error"])
     assert error["code"] == "config_error"
 

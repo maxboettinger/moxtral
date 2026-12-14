@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Generic, Protocol, TypeVar
+from typing import TYPE_CHECKING, Generic, Literal, ParamSpec, Protocol, TypeVar
 
 import click
 
@@ -17,7 +17,8 @@ from moxtral.cli.common import (
     report_error,
     safe_terminal_text,
 )
-from moxtral.config import ConfigStore
+from moxtral.cli.interrupts import deferred_interrupt, interruptible
+from moxtral.config import ConfigStore, check_data_directory
 from moxtral.console import OutputWriteError
 from moxtral.dedupe import (
     DEDUPE_INDEX_FILENAME,
@@ -31,6 +32,8 @@ from moxtral.errors import (
     EXIT_SETUP,
     ApiError,
     ConfigError,
+    InputError,
+    PersistenceError,
     error_code,
     redact,
     translate_exception,
@@ -40,6 +43,7 @@ from moxtral.formatters import (
     build_envelope,
     build_error_record,
     build_existing_result,
+    build_not_processed_record,
     build_ok_record,
     build_skipped_record,
     build_summary_record,
@@ -55,12 +59,18 @@ from moxtral.models import (
     OutputFormat,
     SavedResult,
 )
-from moxtral.storage import ResultStore, get_cli_version
+from moxtral.storage import ResultStore, get_cli_version, read_saved
 
 if TYPE_CHECKING:
     from moxtral.cli.main import AppContext
 
 _STDOUT_SEPARATOR = "\n\n---\n\n"
+
+_Outcome = Literal["succeeded", "failed", "skipped"]
+
+
+class _SetupFailedError(Exception):
+    """The API key or the service could not be set up. The error is already reported."""
 
 
 class SourcedRequest(Protocol):
@@ -71,6 +81,8 @@ class SourcedRequest(Protocol):
 RequestT = TypeVar("RequestT", bound=SourcedRequest)
 RequestT_contra = TypeVar("RequestT_contra", bound=SourcedRequest, contravariant=True)
 CommandT = TypeVar("CommandT", bound=Callable[..., object])
+_P = ParamSpec("_P")
+_T = TypeVar("_T")
 
 
 class BatchService(Protocol[RequestT_contra]):
@@ -187,6 +199,14 @@ def batch_options(stdout_help: str) -> Callable[[CommandT], CommandT]:
     return decorate
 
 
+def validate_options(factory: Callable[_P, _T], *args: _P.args, **options: _P.kwargs) -> _T:
+    """Run an option validator once and report a bad value as a usage error (exit 2)."""
+    try:
+        return factory(*args, **options)
+    except InputError as error:
+        raise click.UsageError(str(error)) from error
+
+
 def build_batch_options(
     *,
     output_dir: Path | None,
@@ -237,6 +257,8 @@ class _Duplicate:
     match: DedupeMatch
     markdown: str | None
     """The saved Markdown, read only when --stdout has to repeat it."""
+    contents: dict[str, bytes] | None
+    """The saved files that --format selects, read only when --output-dir needs copies."""
 
 
 def _redact_optional(value: object | None, secrets: tuple[str, ...]) -> str | None:
@@ -275,10 +297,12 @@ class _BatchRun(Generic[RequestT]):
         self._plan = plan
         self._options = options
         self._dedupe = dedupe
-        self._successes = 0
-        self._failures = 0
-        self._skipped = 0
+        self._outcomes: list[_Outcome] = []
+        """The outcome of each source, counted from the first, that has one."""
+        self._stdout_cut = False
+        """Whether a write to stdout was interrupted, so a further record would be unparseable."""
         self._wrote_document = False
+        self._store_is_ready = False
         self._runtime: _Runtime[RequestT] | None = None
         self._potential_secrets: tuple[str, ...] | None = None
         self._store_instance: ResultStore | None = None
@@ -288,7 +312,7 @@ class _BatchRun(Generic[RequestT]):
         if self._runtime is not None:
             return self._runtime.secrets
         if self._potential_secrets is None:
-            self._potential_secrets = candidate_secrets(self._context)
+            self._potential_secrets = candidate_secrets(*self._context.secret_config_paths)
         return self._potential_secrets
 
     def _store(self) -> ResultStore:
@@ -301,8 +325,35 @@ class _BatchRun(Generic[RequestT]):
             self._index_instance = DedupeIndex(self._store().base_dir / DEDUPE_INDEX_FILENAME)
         return self._index_instance
 
-    def _emit_record(self, record: dict[str, JSONValue]) -> None:
-        self._context.consoles.write_stdout(serialize_ndjson(record))
+    def _commit(self, outcome: _Outcome | None, payloads: list[str]) -> None:
+        """Record a source's outcome and write its stdout payloads, or neither on Ctrl-C.
+
+        Build the payloads first. A list append is atomic, so the counts and the
+        records cannot disagree.
+        """
+        with deferred_interrupt():
+            if outcome is not None:
+                self._outcomes.append(outcome)
+            for payload in payloads:
+                self._write_stdout(payload)
+
+    def _document_payloads(self, markdown: str) -> list[str]:
+        """Return the stdout payloads of one Markdown document, after a separator if needed."""
+        payloads = [_STDOUT_SEPARATOR, markdown] if self._wrote_document else [markdown]
+        self._wrote_document = True
+        return payloads
+
+    def _write_stdout(self, text: str) -> None:
+        """Write to stdout. Ctrl-C during the write ends the stream there."""
+        self._stdout_cut = True
+        try:
+            with interruptible():
+                self._context.consoles.write_stdout(text)
+        except KeyboardInterrupt:
+            # The cut-off rest stays buffered, and the flush at exit would wait for the reader.
+            self._context.consoles.discard_stdout()
+            raise
+        self._stdout_cut = False
 
     def _report_failure(
         self,
@@ -319,24 +370,28 @@ class _BatchRun(Generic[RequestT]):
             source_debug_prefix=self._plan.source_debug_prefix,
             source=source_value,
         )
+        payloads: list[str] = []
         if self._options.write_json_stdout:
             translated = translate_exception(error)
             status_code = translated.status_code if isinstance(translated, ApiError) else None
-            self._emit_record(
-                build_error_record(
-                    source=(None if source_value is None else redact(source_value, known_secrets)),
-                    code=error_code(translated),
-                    message=redact(str(translated), known_secrets),
-                    status_code=status_code,
-                )
+            record = build_error_record(
+                source=(None if source_value is None else redact(source_value, known_secrets)),
+                code=error_code(translated),
+                message=redact(str(translated), known_secrets),
+                status_code=status_code,
             )
+            payloads.append(serialize_ndjson(record))
+        self._commit(None if source_value is None else "failed", payloads)
 
     def _create_runtime(self) -> _Runtime[RequestT]:
         try:
+            if not self._options.no_save:
+                # Without the index, every rerun would pay for the same result again.
+                check_data_directory(self._store().base_dir)
             api_key = ConfigStore(self._context.config_path).resolve_api_key()
         except ConfigError as error:
             self._report_failure(error, None)
-            raise SystemExit(EXIT_SETUP) from error
+            raise _SetupFailedError from error
         secrets = extend_secrets(self._secrets(), api_key)
         try:
             return _Runtime(
@@ -345,7 +400,7 @@ class _BatchRun(Generic[RequestT]):
             )
         except Exception as error:
             self._report_failure(error, None, secrets=secrets)
-            raise SystemExit(EXIT_SETUP) from error
+            raise _SetupFailedError from error
 
     def _required_formats(self) -> tuple[bool, bool]:
         """Return (require_markdown, require_json) artifact coverage for this run."""
@@ -362,6 +417,34 @@ class _BatchRun(Generic[RequestT]):
     def _find_duplicate(self, *, key: str, fingerprint: str) -> _Duplicate | None:
         """Return the saved result that lets this run skip the source, if there is one."""
         require_markdown, require_json = self._required_formats()
+        markdown: str | None = None
+        contents: dict[str, bytes] | None = None
+        unreadable: PersistenceError | None = None
+
+        def can_replace_request(match: DedupeMatch) -> bool:
+            nonlocal markdown, contents, unreadable
+            read: dict[str, bytes] | None = None
+            if self._options.output_dir is not None:
+                try:
+                    read = read_saved(self._selected_files(match))
+                except PersistenceError as error:
+                    if not isinstance(error.__cause__, FileNotFoundError):
+                        unreadable = error
+                    return False
+            text: str | None = None
+            if self._options.write_markdown_stdout:
+                # Without readable Markdown there is nothing to write to stdout.
+                if match.markdown is not None:
+                    text = self._read_existing_markdown(match.markdown)
+                if text is None:
+                    return False
+            markdown, contents = text, read
+            return True
+
+        def note_inaccessible(path: Path, error: OSError) -> None:
+            nonlocal unreadable
+            unreadable = PersistenceError(f"Could not read saved result '{path}': {error}.")
+
         try:
             match = self._index().lookup(
                 operation=self._plan.operation,
@@ -370,6 +453,8 @@ class _BatchRun(Generic[RequestT]):
                 window_days=self._dedupe.window_days,
                 require_markdown=require_markdown,
                 require_json=require_json,
+                accept=can_replace_request,
+                on_inaccessible=None if self._options.output_dir is None else note_inaccessible,
             )
         except OSError as error:
             if not self._options.quiet:
@@ -380,13 +465,12 @@ class _BatchRun(Generic[RequestT]):
                     )
                 )
             return None
-        if match is None:
-            return None
-        if not self._options.write_markdown_stdout:
-            return _Duplicate(match, None)
-        markdown = None if match.markdown is None else self._read_existing_markdown(match.markdown)
-        # Without readable Markdown there is nothing to write to stdout, so process the source.
-        return None if markdown is None else _Duplicate(match, markdown)
+        if match is None and unreadable is not None:
+            # Paying again would repeat a result that is already saved.
+            raise PersistenceError(
+                f"{unreadable} Use --force to process the source again."
+            ) from unreadable
+        return None if match is None else _Duplicate(match, markdown, contents)
 
     def _read_existing_markdown(self, path: Path) -> str | None:
         try:
@@ -394,10 +478,35 @@ class _BatchRun(Generic[RequestT]):
         except (OSError, UnicodeError):
             return None
 
+    def _selected_files(self, match: DedupeMatch) -> SavedResult:
+        """Return the saved files of `match` that --format selects."""
+        output_format = self._options.output_format
+        return SavedResult(
+            markdown=None if output_format is OutputFormat.JSON else match.markdown,
+            json=None if output_format is OutputFormat.MD else match.json,
+        )
+
+    def _copy_duplicate(self, duplicate: _Duplicate) -> SavedResult:
+        """Copy the saved files that --format selects into --output-dir, if it is given."""
+        output_dir = self._options.output_dir
+        if output_dir is None or duplicate.contents is None:
+            return SavedResult()
+        selected = self._selected_files(duplicate.match)
+        return self._store().copy(self._plan.operation, selected, duplicate.contents, output_dir)
+
+    def _report_saved(self, saved: SavedResult, secrets: tuple[str, ...]) -> None:
+        if self._options.quiet:
+            return
+        for path in (saved.markdown, saved.json):
+            if path is not None:
+                safe_path = safe_terminal_text(str(path), secrets)
+                self._context.consoles.write_stderr(f"Saved: {safe_path}\n")
+
     def _emit_duplicate_skip(
         self,
         source_value: str,
         duplicate: _Duplicate,
+        copies: SavedResult,
         secrets: tuple[str, ...],
     ) -> None:
         match = duplicate.match
@@ -412,23 +521,19 @@ class _BatchRun(Generic[RequestT]):
                 if path is not None:
                     safe_path = safe_terminal_text(str(path), secrets)
                     self._context.consoles.write_stderr(f"Existing: {safe_path}\n")
-            if self._options.output_dir is not None:
-                self._context.consoles.write_stderr(
-                    "Note: --output-dir was not used; the existing result stays at the "
-                    "path above. Use --force to write a new copy.\n"
-                )
-        if duplicate.markdown is not None:
-            if self._wrote_document:
-                self._context.consoles.write_stdout(_STDOUT_SEPARATOR)
-            self._context.consoles.write_stdout(safe_terminal_text(duplicate.markdown, secrets))
-            self._wrote_document = True
+        self._report_saved(copies, secrets)
+        payloads: list[str] = []
         if self._options.write_json_stdout:
-            self._emit_record(
-                build_skipped_record(
-                    source=redact(source_value, secrets),
-                    existing=_existing_result(match, secrets),
-                )
+            record = build_skipped_record(
+                source=redact(source_value, secrets),
+                existing=_existing_result(match, secrets),
+                saved_markdown=_redact_optional(copies.markdown, secrets),
+                saved_json=_redact_optional(copies.json, secrets),
             )
+            payloads.append(serialize_ndjson(record))
+        if duplicate.markdown is not None:
+            payloads[:0] = self._document_payloads(safe_terminal_text(duplicate.markdown, secrets))
+        self._commit("skipped", payloads)
 
     def _dry_run_source(self, source_value: str, request: RequestT) -> None:
         metadata = self._plan.request_metadata(request)
@@ -443,39 +548,29 @@ class _BatchRun(Generic[RequestT]):
                 raise
             except Exception as error:
                 self._report_failure(error, source_value)
-                self._failures += 1
                 return
 
-        if duplicate is not None:
-            if self._options.write_json_stdout:
-                self._emit_record(
-                    build_dry_run_record(
-                        source=redact(source_value, secrets),
-                        request_metadata=redact_json_mapping(metadata, secrets),
-                        duplicate=_existing_result(duplicate.match, secrets),
-                    )
-                )
-            elif not self._options.quiet:
+        payloads: list[str] = []
+        if self._options.write_json_stdout:
+            record = build_dry_run_record(
+                source=redact(source_value, secrets),
+                request_metadata=redact_json_mapping(metadata, secrets),
+                duplicate=(
+                    None if duplicate is None else _existing_result(duplicate.match, secrets)
+                ),
+            )
+            payloads.append(serialize_ndjson(record))
+        elif not self._options.quiet:
+            if duplicate is None:
+                line = f"Would process: {source_value} (model {metadata['model']})\n"
+            else:
                 saved_at_text = format_utc_datetime(duplicate.match.saved_at)
                 line = (
                     f"Would skip (duplicate): {source_value} "
                     f"(existing result from {saved_at_text}).\n"
                 )
-                self._context.consoles.write_stderr(safe_terminal_text(line, secrets))
-            self._successes += 1
-            return
-
-        if self._options.write_json_stdout:
-            self._emit_record(
-                build_dry_run_record(
-                    source=redact(source_value, secrets),
-                    request_metadata=redact_json_mapping(metadata, secrets),
-                )
-            )
-        elif not self._options.quiet:
-            line = f"Would process: {source_value} (model {metadata['model']})\n"
             self._context.consoles.write_stderr(safe_terminal_text(line, secrets))
-        self._successes += 1
+        self._commit("succeeded" if duplicate is None else "skipped", payloads)
 
     def _process_source(self, source_value: str, request: RequestT) -> None:
         metadata = self._plan.request_metadata(request)
@@ -494,12 +589,15 @@ class _BatchRun(Generic[RequestT]):
             raise
         except Exception as error:
             self._report_failure(error, source_value)
-            self._failures += 1
             return
 
         if duplicate is not None:
-            self._emit_duplicate_skip(source_value, duplicate, secrets)
-            self._skipped += 1
+            try:
+                copies = self._copy_duplicate(duplicate)
+            except Exception as error:
+                self._report_failure(error, source_value)
+                return
+            self._emit_duplicate_skip(source_value, duplicate, copies, secrets)
             return
 
         if self._runtime is None:
@@ -510,7 +608,29 @@ class _BatchRun(Generic[RequestT]):
         if not self._options.quiet:
             self._context.consoles.write_stderr(f"Processing: {safe_source_value}\n")
         try:
+            if not self._options.no_save and not self._store_is_ready:
+                self._store().prepare(self._plan.operation, self._options.output_dir)
+                self._store_is_ready = True
             result = runtime.service.run(request)
+        except Exception as error:
+            self._report_failure(error, source_value)
+            return
+        # The result is paid for. Ctrl-C waits until it is saved, indexed and reported,
+        # so that a rerun skips it instead of paying again.
+        with deferred_interrupt():
+            self._keep_result(source_value, request, metadata, result, key, fingerprint, secrets)
+
+    def _keep_result(
+        self,
+        source_value: str,
+        request: RequestT,
+        metadata: dict[str, JSONValue],
+        result: ApiResult,
+        key: str | None,
+        fingerprint: str | None,
+        secrets: tuple[str, ...],
+    ) -> None:
+        try:
             safe_result = redact_result(result, secrets)
             markdown = safe_terminal_text(
                 self._plan.format_markdown(safe_result),
@@ -527,7 +647,6 @@ class _BatchRun(Generic[RequestT]):
                 )
         except Exception as error:
             self._report_failure(error, source_value)
-            self._failures += 1
             return
 
         if not self._options.no_save and key is not None and fingerprint is not None:
@@ -551,60 +670,83 @@ class _BatchRun(Generic[RequestT]):
                         )
                     )
 
-        if not self._options.quiet:
-            for path in (saved.markdown, saved.json):
-                if path is not None:
-                    safe_path = safe_terminal_text(str(path), secrets)
-                    self._context.consoles.write_stderr(f"Saved: {safe_path}\n")
-        if self._options.write_markdown_stdout:
-            if self._wrote_document:
-                self._context.consoles.write_stdout(_STDOUT_SEPARATOR)
-            self._context.consoles.write_stdout(markdown)
-            self._wrote_document = True
+        self._report_saved(saved, secrets)
+        payloads: list[str] = []
         if self._options.write_json_stdout:
-            record = build_ok_record(
-                source=redact(source_value, secrets),
-                envelope=build_envelope(safe_result, get_cli_version()),
-                saved_markdown=(
-                    None if saved.markdown is None else redact(str(saved.markdown), secrets)
-                ),
-                saved_json=(None if saved.json is None else redact(str(saved.json), secrets)),
-            )
             try:
-                self._emit_record(record)
+                record = build_ok_record(
+                    source=redact(source_value, secrets),
+                    envelope=build_envelope(safe_result, get_cli_version()),
+                    saved_markdown=_redact_optional(saved.markdown, secrets),
+                    saved_json=_redact_optional(saved.json, secrets),
+                )
+                payloads.append(serialize_ndjson(record))
             except (TypeError, ValueError) as error:
                 self._report_failure(error, source_value)
-                self._failures += 1
                 return
-        self._successes += 1
+        if self._options.write_markdown_stdout:
+            payloads[:0] = self._document_payloads(markdown)
+        self._commit("succeeded", payloads)
+
+    def _run_source(self, source_value: str) -> None:
+        try:
+            request = self._plan.build_request(source_value)
+        except Exception as error:
+            self._report_failure(error, source_value)
+            return
+        if self._options.dry_run:
+            self._dry_run_source(source_value, request)
+        else:
+            self._process_source(source_value, request)
+
+    def _finish(
+        self,
+        sources: tuple[str, ...],
+        reason: Literal["setup_error", "interrupted"] | None,
+    ) -> None:
+        """Report every source without an outcome, then the summary.
+
+        Ctrl-C waits until they are written.
+        """
+        with deferred_interrupt():
+            unfinished = sources[len(self._outcomes) :]
+            succeeded = self._outcomes.count("succeeded")
+            failed = self._outcomes.count("failed")
+            skipped = self._outcomes.count("skipped")
+            writes_records = self._options.write_json_stdout and not self._stdout_cut
+            if reason is not None and writes_records:
+                secrets = self._secrets()
+                for source_value in unfinished:
+                    record = build_not_processed_record(
+                        source=redact(source_value, secrets), reason=reason
+                    )
+                    self._write_stdout(serialize_ndjson(record))
+            if not self._options.quiet:
+                counts = f"{succeeded} succeeded, {failed} failed, {skipped} skipped"
+                if unfinished:
+                    counts += f", {len(unfinished)} not processed"
+                self._context.consoles.write_stderr(f"Summary: {counts}.\n")
+            if writes_records:
+                record = build_summary_record(
+                    succeeded=succeeded,
+                    failed=failed,
+                    skipped=skipped,
+                    not_processed=len(unfinished),
+                )
+                self._write_stdout(serialize_ndjson(record))
 
     def run(self, sources: tuple[str, ...]) -> None:
-        for source_value in sources:
-            try:
-                request = self._plan.build_request(source_value)
-            except Exception as error:
-                self._report_failure(error, source_value)
-                self._failures += 1
-                continue
-            if self._options.dry_run:
-                self._dry_run_source(source_value, request)
-            else:
-                self._process_source(source_value, request)
-
-        if not self._options.quiet:
-            self._context.consoles.write_stderr(
-                f"Summary: {self._successes} succeeded, {self._failures} failed, "
-                f"{self._skipped} skipped.\n"
-            )
-        if self._options.write_json_stdout:
-            self._emit_record(
-                build_summary_record(
-                    succeeded=self._successes,
-                    failed=self._failures,
-                    skipped=self._skipped,
-                )
-            )
-        if self._failures:
+        try:
+            for source_value in sources:
+                self._run_source(source_value)
+        except _SetupFailedError as error:
+            self._finish(sources, "setup_error")
+            raise SystemExit(EXIT_SETUP) from error
+        except KeyboardInterrupt:
+            self._finish(sources, "interrupted")
+            raise
+        self._finish(sources, None)
+        if "failed" in self._outcomes:
             raise SystemExit(EXIT_FAILURE)
 
 

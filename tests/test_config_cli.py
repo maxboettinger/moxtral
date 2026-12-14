@@ -1,4 +1,5 @@
 import os
+from io import BytesIO
 from pathlib import Path
 
 import pytest
@@ -10,9 +11,12 @@ from moxtral.config import ConfigStore
 from moxtral.errors import ConfigError
 
 
-def test_config_set_prompts_for_hidden_confirmed_api_key(tmp_path: Path) -> None:
+def test_config_set_prompts_for_hidden_confirmed_api_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     path = tmp_path / "config.toml"
     secret = "prompt-secret"
+    monkeypatch.setattr(config_cli, "_stdin_is_terminal", lambda: True)
 
     result = CliRunner().invoke(
         cli,
@@ -24,6 +28,76 @@ def test_config_set_prompts_for_hidden_confirmed_api_key(tmp_path: Path) -> None
     assert "API key" in result.output
     assert secret not in result.output
     assert ConfigStore(path).load().api_key == secret
+
+
+class _InterruptedInput(BytesIO):
+    def read1(self, size: int | None = -1, /) -> bytes:
+        raise KeyboardInterrupt
+
+
+@pytest.mark.parametrize(
+    ("interrupted", "exit_code"), [(True, 130), (False, 1)], ids=["ctrl-c", "ctrl-d"]
+)
+def test_config_set_prompt_abort(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, interrupted: bool, exit_code: int
+) -> None:
+    path = tmp_path / "config.toml"
+    monkeypatch.setattr(config_cli, "_stdin_is_terminal", lambda: True)
+
+    result = CliRunner().invoke(
+        cli,
+        ["--config", str(path), "config", "set", "api-key"],
+        input=_InterruptedInput() if interrupted else "",
+    )
+
+    assert result.exit_code == exit_code
+    assert result.stderr == ("\nAborted!\n" if interrupted else "Aborted!\n")
+    assert not path.exists()
+
+
+def test_config_set_prompt_rejects_blank_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "config.toml"
+    monkeypatch.setattr(config_cli, "_stdin_is_terminal", lambda: True)
+
+    result = CliRunner().invoke(
+        cli, ["--config", str(path), "config", "set", "api-key"], input="   \n   \n"
+    )
+
+    assert result.exit_code == 1
+    assert result.stderr == "Error: api-key must not be blank.\n"
+    assert not path.exists()
+
+
+def test_config_set_requires_stdin_flag_for_piped_input(tmp_path: Path) -> None:
+    path = tmp_path / "config.toml"
+    piped_input = BytesIO(b"piped-key\npiped-key\n")
+
+    result = CliRunner().invoke(
+        cli, ["--config", str(path), "config", "set", "api-key"], input=piped_input
+    )
+
+    assert result.exit_code == 2
+    assert result.stdout == ""
+    assert "moxtral config set api-key --stdin" in result.stderr
+    assert piped_input.tell() == 0
+    assert not path.exists()
+
+
+def test_config_set_requires_stdin_flag_when_stdin_is_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "config.toml"
+    monkeypatch.setattr(config_cli.sys, "stdin", None)
+    monkeypatch.setattr(config_cli.click, "prompt", lambda *args, **kwargs: "prompt-secret")
+
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["--config", str(path), "config", "set", "api-key"])
+
+    assert exit_info.value.code == 2
+    assert "moxtral config set api-key --stdin" in capsys.readouterr().err
+    assert not path.exists()
 
 
 def test_config_set_stdin_and_show_redact_api_key(tmp_path: Path) -> None:
@@ -210,18 +284,25 @@ def test_config_path_strips_terminal_controls(tmp_path: Path) -> None:
     assert result.stdout == f"{tmp_path / 'custom.toml'}\n"
 
 
-def test_config_errors_are_clean_click_errors(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "arguments",
+    [["set", "api-key", "--stdin"], ["show"], ["unset", "api-key"]],
+    ids=["set", "show", "unset"],
+)
+def test_config_errors_are_clean_click_errors(tmp_path: Path, arguments: list[str]) -> None:
     path = tmp_path / "config.toml"
     path.write_text("not = [valid", encoding="utf-8")
 
     result = CliRunner().invoke(
         cli,
-        ["--config", str(path), "config", "show"],
+        ["--config", str(path), "config", *arguments],
+        input="test-key\n",
     )
 
-    assert result.exit_code != 0
-    assert "Error: Could not parse" in result.output
-    assert "Traceback" not in result.output
+    assert result.exit_code == 3
+    assert result.stdout == ""
+    assert result.stderr.startswith("Error: Could not parse")
+    assert "Traceback" not in result.stderr
 
 
 def test_config_show_malformed_file_has_redacted_debug_traceback_only_in_debug(
@@ -243,8 +324,8 @@ def test_config_show_malformed_file_has_redacted_debug_traceback_only_in_debug(
         env={"MISTRAL_API_KEY": secret},
     )
 
-    assert normal.exit_code != 0
-    assert debug.exit_code != 0
+    assert normal.exit_code == 3
+    assert debug.exit_code == 3
     assert "Traceback" not in normal.output
     assert "Traceback (most recent call last)" in debug.output
     assert "moxtral.errors.ConfigError" in debug.output
@@ -282,7 +363,7 @@ def test_config_set_write_failure_debug_redacts_entered_key(
         env={"MISTRAL_API_KEY": ""},
     )
 
-    assert result.exit_code != 0
+    assert result.exit_code == 3
     assert "Traceback (most recent call last)" in result.output
     assert "moxtral.errors.ConfigError" in result.output
     assert "Context: setting configuration api-key" in result.output
@@ -299,7 +380,7 @@ def test_config_show_invalid_utf8_is_a_clean_click_error(tmp_path: Path) -> None
         ["--config", str(path), "config", "show"],
     )
 
-    assert result.exit_code != 0
+    assert result.exit_code == 3
     assert "Error: Could not parse" in result.output
     assert "Traceback" not in result.output
     assert not isinstance(result.exception, UnicodeDecodeError)
@@ -416,9 +497,101 @@ def test_config_in_an_unsearchable_directory_is_a_read_error(tmp_path: Path) -> 
     try:
         with pytest.raises(ConfigError, match="Could not read configuration file"):
             ConfigStore(path).load()
-        result = CliRunner().invoke(cli, ["--config", str(path), "config", "path"])
+        runner = CliRunner()
+        result = runner.invoke(cli, ["--config", str(path), "config", "path"])
+        show_result = runner.invoke(cli, ["--config", str(path), "config", "show"])
     finally:
         directory.chmod(0o700)
 
     assert result.exit_code == 0, result.exception
     assert result.stdout == f"{path}\n"
+    assert show_result.exit_code == 3
+    assert "Error: Could not read configuration file" in show_result.stderr
+
+
+@pytest.mark.parametrize("level", [0, 1, 2])
+def test_config_show_uses_last_path_and_debug_at_any_level(tmp_path: Path, level: int) -> None:
+    path = tmp_path / "broken.toml"
+    path.write_text("[", encoding="utf-8")
+    options = [["--config", "first.toml"], ["--config", "second.toml"], ["--config", str(path)]]
+    options[level].append("--debug")
+
+    result = CliRunner().invoke(cli, [*options[0], "config", *options[1], "show", *options[2]])
+
+    assert result.exit_code == 3
+    assert "Context: showing configuration" in result.stderr
+    assert "broken.toml" in result.stderr
+
+
+@pytest.mark.parametrize(("command", "hint"), [("set", "prompt"), ("unset", "value")])
+def test_config_rejects_positional_keys_with_global_options(
+    tmp_path: Path, command: str, hint: str
+) -> None:
+    path = tmp_path / "late.toml"
+    result = CliRunner().invoke(
+        cli, ["config", "--debug", command, "api-key", "secret", "--config", str(path)]
+    )
+
+    assert result.exit_code == 2
+    assert "secret" not in result.output
+    assert hint in result.stderr
+    assert not path.exists()
+
+
+def test_config_write_commands_accept_global_options(tmp_path: Path) -> None:
+    path = tmp_path / "late.toml"
+    options = ["--debug", "--config", str(path)]
+    runner = CliRunner()
+
+    saved = runner.invoke(cli, ["config", "set", "api-key", "--stdin", *options], input="secret")
+    assert saved.exit_code == 0
+    assert ConfigStore(path).load().api_key == "secret"
+    removed = runner.invoke(cli, ["config", "unset", *options, "api-key"])
+    assert removed.exit_code == 0
+    assert ConfigStore(path).load().api_key is None
+
+
+@pytest.mark.parametrize(("value", "expected"), [("data", "data"), ("  ", ".moxtral")])
+def test_config_path_follows_moxtral_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str, expected: str
+) -> None:
+    monkeypatch.setenv("MOXTRAL_HOME", str(tmp_path / value) if value.strip() else value)
+
+    result = CliRunner().invoke(cli, ["config", "path"])
+
+    assert result.exit_code == 0
+    assert result.stdout == f"{tmp_path / expected / 'config.toml'}\n"
+
+
+def test_config_option_wins_over_moxtral_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MOXTRAL_HOME", str(tmp_path / "data"))
+    path = tmp_path / "elsewhere.toml"
+
+    result = CliRunner().invoke(cli, ["--config", str(path), "config", "path"])
+
+    assert result.stdout == f"{path}\n"
+
+
+def test_config_help_mentions_moxtral_home() -> None:
+    result = CliRunner().invoke(cli, ["--help"])
+
+    assert "MOXTRAL_HOME" in result.output
+
+
+@pytest.mark.parametrize("arguments", [["path"], ["show"]], ids=["path", "show"])
+def test_default_config_key_is_redacted_when_config_names_another_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, arguments: list[str]
+) -> None:
+    secret = "sk-default-config-key"
+    home = tmp_path / "home"
+    monkeypatch.setenv("MOXTRAL_HOME", str(home))
+    ConfigStore(home / "config.toml").set("api-key", secret)
+    folder = tmp_path / secret
+    folder.mkdir()
+
+    result = CliRunner().invoke(cli, ["--config", str(folder), "config", *arguments])
+
+    assert secret not in result.stdout
+    assert secret not in result.stderr

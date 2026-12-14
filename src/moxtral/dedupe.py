@@ -105,13 +105,18 @@ def _artifact_path(value: object) -> Path | None:
     return Path(value)
 
 
-def _path_exists(path: Path | None) -> bool:
+def _file_state(path: Path | None) -> bool | PermissionError:
+    """Return whether `path` exists, or the PermissionError that hides the answer."""
     if path is None:
         return False
     try:
-        return path.exists()
-    except OSError:
+        # Not Path.exists(), which hides a PermissionError on some Python versions.
+        path.stat()
+    except PermissionError as error:
+        return error
+    except (OSError, ValueError):
         return False
+    return True
 
 
 def _parse_entry(
@@ -120,8 +125,6 @@ def _parse_entry(
     operation: Operation,
     content_key: str,
     request_fingerprint: str,
-    require_markdown: bool,
-    require_json: bool,
 ) -> DedupeMatch | None:
     stripped = line.strip()
     if not stripped:
@@ -155,11 +158,6 @@ def _parse_entry(
         if model is not None and not isinstance(model, str):
             return None
     except (ValueError, TypeError, KeyError, OverflowError):
-        return None
-
-    if require_markdown and not _path_exists(markdown_path):
-        return None
-    if require_json and not _path_exists(json_path):
         return None
 
     return DedupeMatch(saved_at=saved_at, markdown=markdown_path, json=json_path, model=model)
@@ -226,8 +224,16 @@ class DedupeIndex:
         window_days: float,
         require_markdown: bool,
         require_json: bool,
+        accept: Callable[[DedupeMatch], bool] = lambda match: True,
+        on_inaccessible: Callable[[Path, OSError], None] | None = None,
     ) -> DedupeMatch | None:
-        """Return the most recent still-valid entry matching the given identity."""
+        """Return the most recent still-valid entry matching the given identity.
+
+        The last entry that `accept` approves is the one returned. A rejected entry leaves
+        the older ones in play. An entry whose required file cannot be checked for lack of
+        permission counts as missing, and `on_inaccessible` learns of it, unless another required
+        file is missing or was never saved.
+        """
         try:
             # An invalid byte must spoil only its own line. Reading bytes is slower.
             handle = self._path.open("r", encoding="utf-8", errors="surrogateescape")
@@ -248,14 +254,33 @@ class DedupeIndex:
                     operation=operation,
                     content_key=content_key,
                     request_fingerprint=request_fingerprint,
-                    require_markdown=require_markdown,
-                    require_json=require_json,
                 )
                 if candidate is None:
                     continue
                 if now - candidate.saved_at > window:
                     continue
-                if best is None or candidate.saved_at > best.saved_at:
+                if best is not None and candidate.saved_at <= best.saved_at:
+                    continue
+                required = [
+                    path
+                    for needed, path in (
+                        (require_markdown, candidate.markdown),
+                        (require_json, candidate.json),
+                    )
+                    if needed
+                ]
+                states = [_file_state(path) for path in required]
+                if not all(state is True for state in states):
+                    # Report a denied file only if every other required file is there.
+                    # A file that is missing or never saved makes the entry unusable anyway.
+                    if on_inaccessible is not None and all(
+                        state is True or isinstance(state, PermissionError) for state in states
+                    ):
+                        for path, state in zip(required, states, strict=True):
+                            if isinstance(state, PermissionError) and path is not None:
+                                on_inaccessible(path, state)
+                    continue
+                if accept(candidate):
                     best = candidate
         return best
 

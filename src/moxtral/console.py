@@ -122,8 +122,30 @@ class OutputWriteError(click.ClickException):
                 stream.flush()
             except OSError:
                 # The flush at interpreter exit would fail too and change the exit code.
-                with suppress(OSError):  # the stream may have no file descriptor
-                    os.dup2(os.open(os.devnull, os.O_WRONLY), stream.fileno())
+                discard_unwritten(stream)
+
+
+def discard_unwritten(stream: object) -> None:
+    """Drop what the stream still buffers and point its file descriptor at os.devnull.
+
+    Nothing written later reaches the old target, and the flush at interpreter exit can
+    neither fail nor wait for a reader. A stream without a file descriptor stays as it is.
+    """
+    fileno = getattr(stream, "fileno", None)
+    flush = getattr(stream, "flush", None)
+    if not callable(fileno) or not callable(flush):
+        return
+    try:
+        descriptor = fileno()
+    except (OSError, ValueError):
+        return
+    devnull = os.open(os.devnull, os.O_WRONLY)
+    try:
+        os.dup2(devnull, descriptor)
+    finally:
+        os.close(devnull)
+    with suppress(OSError, ValueError):
+        flush()
 
 
 class TextStream(Protocol):
@@ -158,6 +180,10 @@ class ConsoleBundle:
 
     def write_stderr(self, payload: str) -> None:
         _write(self.stderr, "stderr", payload)
+
+    def discard_stdout(self) -> None:
+        """Send the rest of stdout, buffered or later, to os.devnull."""
+        discard_unwritten(self.stdout)
 
 
 def create_console_bundle() -> ConsoleBundle:

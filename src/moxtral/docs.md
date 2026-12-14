@@ -48,8 +48,10 @@ fake gateways.
 Everything the internal code passes around is defined in
 [`models.py`](models.py): the frozen `InputSource`, `OcrRequest`,
 `TranscriptionRequest`, and the pivotal `ApiResult`/`SavedResult`, none of which
-depend on Click or the SDK. The `build_ocr_request` / `build_transcription_request`
-factories are the single validation gate — normalizing page ranges, enforcing the
+depend on Click or the SDK. The `ocr_request_factory` / `transcription_request_factory`
+validators are the single validation gate. Each validates the options once and
+returns a builder that adds the source, so a bad option fails before any source.
+They normalize page ranges, enforcing the
 `--language`/`--timestamps` incompatibility on Voxtral 2 models (Voxtral 3 allows
 `segment` with language and rejects `word`), de-duplicating timestamp granularities, bounding context-bias, converting `--timeout` seconds to the
 SDK's `timeout_ms`, and rejecting a negative `retries` (default `DEFAULT_RETRIES
@@ -78,7 +80,9 @@ HTTP 429/5xx and connection/timeout failures and only add latency: a call that
 never succeeds is never billed.
 
 `formatters.py` deterministically renders `ApiResult` to Markdown (provenance
-header + per-page or per-segment content), builds `--json` NDJSON records, and
+header + per-page or per-segment content), builds `--json` NDJSON records
+(`RECORD_SCHEMA_VERSION = 2`: `ok`, `error`, `dry_run`, `skipped` with `saved`,
+`not_processed`, and `summary` with `not_processed`), and
 builds the stable JSON envelope (`schema_version`, `created_at`, `source`,
 `request`, `response`, `cli_version`), omitting internal/secret-like request
 keys and escaping DEL and C1 control characters in saved JSON. `storage.py`
@@ -93,8 +97,10 @@ key), and `request_fingerprint()` hashes the same
 `retries`, with `timestamps` order-normalized so flag order never defeats a
 match) — retry count is an execution detail, not part of a request's identity.
 `DedupeIndex.lookup()` / `.record()` read and append the append-only
-`~/.moxtral/index.ndjson` that the batch runner in [`cli/`](cli/docs.md) uses
-to skip duplicates and then record new results. `.record()` redacts known keys
+`index.ndjson` in the moxtral home (`~/.moxtral` by default) that the batch runner in [`cli/`](cli/docs.md) uses
+to skip duplicates and then record new results. `lookup()` takes an `accept`
+predicate: a rejected newest entry leaves the older ones in play, so an unreadable
+newest file does not hide an older result under `--stdout` or `--output-dir`. `.record()` redacts known keys
 from every descriptive field. It writes no entry, and raises `OSError`, when an
 artifact path contains a known key.
 
@@ -117,17 +123,25 @@ Several invariants are enforced structurally across this package:
   use `YYYYMMDDTHHMMSS.ffffffZ-<source filename>`.
 - **Secret handling** is defense-in-depth: keys are never accepted as CLI
   arguments (only hidden prompt, `--stdin`, or `MISTRAL_API_KEY`, with env taking
-  precedence over stored config in [`config.py`](config.py)); results are scrubbed
+  precedence over stored config in [`config.py`](config.py); a piped stdin without
+  `--stdin` is refused); results are scrubbed
   by `redact_result` before formatting/saving; and every terminal write passes
   through `safe_terminal_text` which both strips ANSI/control sequences
   ([`console.py`](console.py)) and redacts known secrets ([`errors.py`](errors.py)),
   including debug tracebacks.
+- **Moxtral home**: `MOXTRAL_HOME`, if set and not blank, replaces `~/.moxtral` for
+  the config file, results, and index (a relative value is taken from the current
+  directory). `--config` overrides the config path alone.
 - **Config safety**: `config.py` creates directories with mode `0700` via
   `create_private_directories` (shared by `storage.py` and `dedupe.py` so
-  `~/.moxtral` is `0700` from the first write and broader permissions are
-  repaired), writes the file `0600` through a same-directory temp file + atomic
+  the moxtral home is `0700` from the first write and broader permissions on a
+  default `~/.moxtral` are repaired; an existing `MOXTRAL_HOME` directory keeps
+  its permissions), writes the file `0600` through a same-directory temp file + atomic
   `os.replace`, parses TOML strictly, and rejects unknown keys on load. The key
-  is still stored as plaintext.
+  is still stored as plaintext. `ConfigStore.stored_api_keys()` reads the key
+  alone, so redaction works even when another field of the file is invalid. From
+  a file that is not valid TOML it recovers every `api_key` line with a basic or
+  literal string, for redaction only.
 - **Atomic, non-clobbering persistence**: `storage.py` writes full content to a
   private temp file (`mkstemp`, `fsync`) in the destination directory, then
   `os.link`s it to each final name; `os.link` fails atomically on `FileExistsError`
@@ -137,7 +151,12 @@ Several invariants are enforced structurally across this package:
   two guarantees as before with less machinery: a file is never overwritten
   (enforced by `os.link`'s atomicity), and a visible file is always complete
   (enforced by writing + fsyncing before it's ever linked into a visible name).
-- **Best-effort duplicate index**: `dedupe.py`'s `~/.moxtral/index.ndjson` is
+  `ResultStore.prepare()` proves the result directory takes files and hard links
+  before a paid call, and `ResultStore.copy()` puts the files of a skipped
+  duplicate into `--output-dir` the same way: a regular file of that name with
+  the same content counts as the copy, anything else takes the next `-N` suffix,
+  and the names are fitted to the name limit as `save` fits them.
+- **Best-effort duplicate index**: `dedupe.py`'s `index.ndjson` in the moxtral home is
   append-only (`O_APPEND` + `fsync`, mode `0600`, locked during an append on
   POSIX, waiting at most two seconds for another process; a line that was cut off is closed by the next append); a missing file
   means no duplicates, corrupt or unrecognized lines are ignored on read, and any

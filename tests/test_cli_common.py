@@ -47,9 +47,8 @@ def test_candidate_secrets_collects_environment_and_configured_keys(
     config_path = tmp_path / "config.toml"
     ConfigStore(config_path).set("api-key", "configured-secret")
     monkeypatch.setenv("MISTRAL_API_KEY", "environment-secret")
-    context = FakeContext(config_path, False, RecordingConsoles())
 
-    assert candidate_secrets(context) == (
+    assert candidate_secrets(config_path) == (
         "environment-secret",
         "configured-secret",
     )
@@ -62,9 +61,18 @@ def test_candidate_secrets_ignores_config_error_during_input_reporting(
     config_path = tmp_path / "config.toml"
     config_path.write_text("api_key = [", encoding="utf-8")
     monkeypatch.setenv("MISTRAL_API_KEY", "environment-secret")
-    context = FakeContext(config_path, False, RecordingConsoles())
 
-    assert candidate_secrets(context) == ("environment-secret",)
+    assert candidate_secrets(config_path) == ("environment-secret",)
+
+
+@pytest.mark.parametrize("invalid", ["unknown = 1", "config_version = 2"])
+def test_candidate_secrets_keeps_the_stored_key_of_an_invalid_config(
+    tmp_path: Path, invalid: str
+) -> None:
+    config_path = tmp_path / "config.toml"
+    config_path.write_text(f'api_key = "configured-secret"\n{invalid}\n', encoding="utf-8")
+
+    assert candidate_secrets(config_path) == ("configured-secret",)
 
 
 def test_safe_terminal_text_redacts_before_sanitizing_control_key() -> None:

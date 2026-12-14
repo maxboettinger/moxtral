@@ -208,7 +208,7 @@ def test_word_timestamps_on_default_model_fail_without_gateway_call(
 
     result = harness.invoke(str(source), "--timestamps", "word")
 
-    assert result.exit_code == 1
+    assert result.exit_code == 2
     assert "segment" in result.stderr
     assert harness.gateway.requests == []
 
@@ -229,7 +229,7 @@ def test_v2_model_keeps_language_timestamps_exclusion(
         "segment",
     )
 
-    assert result.exit_code == 1
+    assert result.exit_code == 2
     assert "cannot be combined" in result.stderr
     assert harness.gateway.requests == []
 
@@ -272,7 +272,7 @@ def test_more_than_100_context_bias_values_fail_without_gateway(
 
     result = harness.invoke(str(source), *arguments)
 
-    assert result.exit_code == 1
+    assert result.exit_code == 2
     assert "at most 100" in result.stderr
     assert harness.gateway.requests == []
     assert harness.api_keys == []
@@ -625,11 +625,12 @@ def test_json_skip_record_shape_and_summary_skipped_count(harness: Harness, tmp_
     assert existing["json"] == first_saved["json"]
     assert existing["model"] == "voxtral-mini-transcribe-3"
     assert records[-1] == {
-        "schema_version": 1,
+        "schema_version": 2,
         "status": "summary",
         "succeeded": 0,
         "failed": 0,
         "skipped": 1,
+        "not_processed": 0,
     }
 
 
@@ -710,7 +711,7 @@ def test_dedupe_window_rejects_non_positive_or_infinite_values(
     assert harness.gateway.requests == []
 
 
-def test_dry_run_reports_would_skip_duplicate_and_still_counts_as_succeeded(
+def test_dry_run_reports_would_skip_duplicate_and_counts_it_as_skipped(
     harness: Harness, tmp_path: Path
 ) -> None:
     source = make_audio(tmp_path)
@@ -721,7 +722,7 @@ def test_dry_run_reports_would_skip_duplicate_and_still_counts_as_succeeded(
     assert result.exit_code == 0
     assert len(harness.gateway.requests) == 1
     assert "Would skip (duplicate):" in result.stderr
-    assert "1 succeeded, 0 failed, 0 skipped" in result.stderr
+    assert "0 succeeded, 0 failed, 1 skipped" in result.stderr
 
 
 def test_dry_run_json_duplicate_record_carries_the_duplicate_object(
@@ -739,8 +740,9 @@ def test_dry_run_json_duplicate_record_carries_the_duplicate_object(
     duplicate = cast("dict[str, JSONValue]", records[0]["duplicate"])
     assert duplicate["markdown"] == first_saved["markdown"]
     assert duplicate["json"] == first_saved["json"]
-    assert records[-1]["succeeded"] == 1
-    assert records[-1]["skipped"] == 0
+    assert records[0]["status"] == "dry_run"
+    assert records[-1]["succeeded"] == 0
+    assert records[-1]["skipped"] == 1
 
 
 def test_deleted_artifact_forces_reprocessing(harness: Harness, tmp_path: Path) -> None:

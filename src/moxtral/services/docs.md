@@ -39,7 +39,7 @@ The `clock` parameter exists so tests can pin `created_at` deterministically;
 `ApiResult.__post_init__` rejects any naive (timezone-unaware) datetime, so the
 UTC clock is a hard invariant. The services perform no validation, source
 resolution, or persistence — request objects arrive already validated by the
-`build_*_request` factories in [`models.py`](../models.py), and the returned
+`*_request_factory` validators in [`models.py`](../models.py), and the returned
 `ApiResult` is handed back to the command for redaction, formatting, and saving.
 
 Created and maintained by Nori.

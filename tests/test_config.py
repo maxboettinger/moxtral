@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from moxtral.config import AppConfig, ConfigStore
+from moxtral.config import AppConfig, ConfigStore, data_dir
 from moxtral.errors import ConfigError
 
 
@@ -263,3 +263,73 @@ def test_redacted_never_returns_configured_secret(tmp_path: Path) -> None:
 
 def test_redacted_omits_unconfigured_api_key(tmp_path: Path) -> None:
     assert ConfigStore(tmp_path / "config.toml").redacted() == {"config_version": 1}
+
+
+@pytest.mark.parametrize("value", [None, "", "  "], ids=["unset", "empty", "blank"])
+def test_data_dir_defaults_to_home_moxtral(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str | None
+) -> None:
+    if value is not None:
+        monkeypatch.setenv("MOXTRAL_HOME", value)
+
+    assert data_dir() == tmp_path / ".moxtral"
+
+
+def test_data_dir_reads_moxtral_home_on_each_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MOXTRAL_HOME", "~/data")
+    assert data_dir() == tmp_path / "data"
+
+    monkeypatch.setenv("MOXTRAL_HOME", "relative")
+    assert data_dir() == Path("relative")
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX directory modes")
+def test_set_keeps_the_mode_of_an_existing_moxtral_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "shared"
+    home.mkdir(mode=0o755)
+    home.chmod(0o755)
+    monkeypatch.setenv("MOXTRAL_HOME", str(home))
+
+    ConfigStore(home / "config.toml").set("api-key", "secret")
+
+    assert stat.S_IMODE(home.stat().st_mode) == 0o755
+
+
+@pytest.mark.parametrize(
+    ("line", "key"),
+    [
+        ('api_key = "sk-basic-secret"', "sk-basic-secret"),
+        ("  api_key='sk-literal-secret'", "sk-literal-secret"),
+        ('api_key = "sk-\\u0041-escaped"', "sk-A-escaped"),
+        ('"api_key" = "sk-quoted-name"', "sk-quoted-name"),
+        ("'api_key' = 'sk-literal-name'", "sk-literal-name"),
+    ],
+)
+def test_stored_api_keys_recovers_the_key_from_a_file_that_is_not_toml(
+    tmp_path: Path, line: str, key: str
+) -> None:
+    path = tmp_path / "config.toml"
+    path.write_text(f"{line}\nthis is not toml\n", encoding="utf-8")
+
+    with pytest.raises(ConfigError):
+        ConfigStore(path).load()
+    assert ConfigStore(path).stored_api_keys() == (key,)
+
+
+def test_stored_api_keys_recovers_every_key_line(tmp_path: Path) -> None:
+    path = tmp_path / "config.toml"
+    path.write_bytes(b"api_key = 'sk-first'\n\xff\napi_key = \"sk-second\"\n")
+
+    assert ConfigStore(path).stored_api_keys() == ("sk-first", "sk-second")
+
+
+def test_stored_api_keys_of_a_valid_file(tmp_path: Path) -> None:
+    path = tmp_path / "config.toml"
+    ConfigStore(path).set("api-key", "sk-valid")
+
+    assert ConfigStore(path).stored_api_keys() == ("sk-valid",)
+    assert ConfigStore(tmp_path / "missing.toml").stored_api_keys() == ()

@@ -8,9 +8,58 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Breaking**: a bad option value, such as `--pages` or an incompatible
+  `--timestamps`, now fails once before any source with exit 2 and no NDJSON on
+  stdout. It used to fail each source with exit 1 and an `error` record. Treat
+  exit 2 as a usage error.
+- **Breaking**: every `--json` record has `schema_version` 2. The saved
+  `envelope` and the index keep 1. Accept 2 in the records, and check the
+  `envelope` against 1.
+- **Breaking**: the `summary` record has a `not_processed` count, always
+  present. A setup failure or Ctrl-C now ends with this summary, after one new
+  `not_processed` record for each source without an outcome. It used to end the
+  stream with no summary. Handle the new status, and do not read a summary as
+  proof that every source ran.
+- **Breaking**: `--dry-run` counts a would-be duplicate under `skipped`, not
+  `succeeded`.
+- **Breaking**: Ctrl-C exits 130 in every command, not 1.
+- **Breaking**: `config set`, `config show`, and `config unset` exit 3, not 1,
+  on a broken config file. `config path` only prints the path and exits 0.
+- **Breaking**: a directory as `--config` is a configuration error like any other
+  unusable config file: `config set|show|unset` exit 3, `ocr` and `transcribe`
+  exit 3 only when they need the config file (not with `MISTRAL_API_KEY` set or
+  when every source is a duplicate), a dry run ignores it, and `config path` prints it and exits 0. It used to fail
+  with exit 2 as a usage error.
+- **Breaking**: `config set api-key` without `--stdin` fails with exit 2 when
+  stdin is not a terminal. It used to read the key from the pipe. Add `--stdin`.
 - Import the Mistral SDK only when creating a gateway, cutting CLI startup time
   and memory on commands that do not call the API.
 - Speed up duplicate-index lookups and terminal sanitization on clean text.
+
+### Added
+
+- Report each source that a setup failure or Ctrl-C left without an outcome as a
+  `not_processed` record, with reason `setup_error` or `interrupted`. A source
+  whose API call Ctrl-C ended may have been billed. Ctrl-C after the result
+  arrived waits until the result is saved, indexed, and reported, so a rerun
+  skips it. Ctrl-C before or between the records of a source or the final
+  records waits until they are written, so the counts match the records. Ctrl-C
+  while a record is written to stdout ends the stream there, with no further
+  record and no summary. A second Ctrl-C stops at once.
+- Copy the saved files that `--format` selects into `--output-dir` when a
+  duplicate is skipped, without an API call. A regular file of that name with the
+  same content counts as the copy. Other content, a symlink, or another file type
+  takes the next collision suffix.
+  A failed copy fails the source with `persistence_error`.
+- Add `saved` to the `skipped` record, shaped as in an `ok` record. Both paths
+  are `null` without `--output-dir`.
+- Accept `--debug` and `--config` before or after the subcommand. Given more
+  than once, the last `--config` wins, and the keys of every named file stay
+  redacted.
+- Add `MOXTRAL_HOME`. When set and not blank, it replaces `~/.moxtral` for the
+  config file, results, and index. `--config` still overrides the config path
+  alone. Directories that moxtral creates get mode `0700`, and an existing
+  directory keeps its permissions.
 
 ### Fixed
 
@@ -40,9 +89,25 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Fail empty local files before upload and print the source path once in input
   errors.
 - Allow `--dry-run` with `--no-save` without `--json` or `--stdout`.
-- Print a stderr note when a duplicate skip ignores `--output-dir`.
-- Show root `--debug` before the subcommand in error hints, point HTTP 4xx
-  errors at `--debug`, and clarify command `--help` text and examples.
+- Show `--debug` in error hints, point HTTP 4xx errors at `--debug`, and clarify
+  command `--help` text and examples.
+- Check that the result directory takes files and hard links before the API
+  call, so a dangling `--output-dir` symlink, a read-only directory, or a file
+  system without hard links no longer loses a paid result.
+- Redact known API keys and strip terminal controls in usage errors.
+- Redact the stored API key even when another field of the configuration file is
+  invalid, or when the file is not valid TOML: the value of every
+  `api_key = "..."` or `api_key = '...'` line is redacted, also with the name
+  quoted.
+- Report an unreadable `--config` file as a setup error (exit 3), not a usage
+  error (exit 2). A dry run ignores it, as it ignores other config errors.
+- Use an older saved result under `--stdout` or `--output-dir` when a file of the
+  newest one cannot be read, instead of calling the API again. A dry run predicts
+  the same. Without a readable result, `--stdout` alone processes the source,
+  and `--output-dir` fails it with `persistence_error` and no API call.
+- Fail with exit 3 and `config_error` before the first API call when the data
+  folder (`MOXTRAL_HOME` or `~/.moxtral`) is a file or a dangling symlink. The
+  index could not record the result, so every rerun paid again.
 - Keep known API keys out of the duplicate index. A key in a source URL or
   model name is redacted, and such a URL is matched by its hash.
   A result saved to a path that contains a key is not indexed, and a warning

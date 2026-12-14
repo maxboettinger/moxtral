@@ -20,10 +20,10 @@ from moxtral.models import (
     TableFormat,
     TimestampGranularity,
     TranscriptionRequest,
-    build_ocr_request,
-    build_transcription_request,
     model_family,
+    ocr_request_factory,
     ocr_request_metadata,
+    transcription_request_factory,
     transcription_request_metadata,
 )
 
@@ -102,8 +102,7 @@ def test_api_result_requires_aware_creation_time(source: InputSource) -> None:
 
 
 def test_ocr_builder_populates_all_options(source: InputSource) -> None:
-    request = build_ocr_request(
-        source=source,
+    request = ocr_request_factory(
         model="mistral-ocr-latest",
         pages=" 0, 2-4 ",
         table_format="markdown",
@@ -115,7 +114,7 @@ def test_ocr_builder_populates_all_options(source: InputSource) -> None:
         include_blocks=True,
         confidence="word",
         timeout_seconds=30,
-    )
+    )(source)
 
     assert request == OcrRequest(
         source=source,
@@ -138,11 +137,10 @@ def test_ocr_builder_populates_all_options(source: InputSource) -> None:
     ["", "0,", ",0", "0,,2", "-1", "1--2", "4-2", "one", "1-2-3"],
 )
 def test_invalid_page_syntax_is_rejected(
-    source: InputSource,
     pages: str,
 ) -> None:
     with pytest.raises(InputError, match="--pages"):
-        build_ocr_request(source=source, model="ocr", pages=pages)
+        ocr_request_factory(model="ocr", pages=pages)
 
 
 @pytest.mark.parametrize("pages", ["0", "0,2,4", "0-0", "1-3", " 0 , 2-4 "])
@@ -150,7 +148,7 @@ def test_valid_page_syntax_is_normalized(
     source: InputSource,
     pages: str,
 ) -> None:
-    request = build_ocr_request(source=source, model="ocr", pages=pages)
+    request = ocr_request_factory(model="ocr", pages=pages)(source)
 
     assert request.pages == ",".join(part.strip() for part in pages.strip().split(","))
 
@@ -164,35 +162,31 @@ def test_valid_page_syntax_is_normalized(
     ids=["single", "range"],
 )
 def test_huge_page_numbers_are_translated_to_input_error(
-    source: InputSource,
     pages: str,
 ) -> None:
     with pytest.raises(InputError, match=r"--pages"):
-        build_ocr_request(source=source, model="ocr", pages=pages)
+        ocr_request_factory(model="ocr", pages=pages)
 
 
 @pytest.mark.parametrize("model", ["", " ", "\t\n"])
-def test_blank_ocr_model_is_rejected(source: InputSource, model: str) -> None:
+def test_blank_ocr_model_is_rejected(model: str) -> None:
     with pytest.raises(InputError, match="--model"):
-        build_ocr_request(source=source, model=model)
+        ocr_request_factory(model=model)
 
 
 @pytest.mark.parametrize("name", ["table_format", "confidence"])
 def test_ocr_choice_values_are_checked_at_runtime(
-    source: InputSource,
     name: str,
 ) -> None:
     if name == "table_format":
         with pytest.raises(InputError, match="--table-format"):
-            build_ocr_request(
-                source=source,
+            ocr_request_factory(
                 model="ocr",
                 table_format=cast(TableFormat, "csv"),
             )
     else:
         with pytest.raises(InputError, match="--confidence"):
-            build_ocr_request(
-                source=source,
+            ocr_request_factory(
                 model="ocr",
                 confidence=cast(Confidence, "line"),
             )
@@ -203,21 +197,18 @@ def test_ocr_choice_values_are_checked_at_runtime(
     [("image_limit", -1), ("image_min_size", -1)],
 )
 def test_image_controls_must_be_nonnegative(
-    source: InputSource,
     name: str,
     value: int,
 ) -> None:
     with pytest.raises(InputError, match=f"--{name.replace('_', '-')}"):
         if name == "image_limit":
-            build_ocr_request(
-                source=source,
+            ocr_request_factory(
                 model="ocr",
                 include_images=True,
                 image_limit=value,
             )
         else:
-            build_ocr_request(
-                source=source,
+            ocr_request_factory(
                 model="ocr",
                 include_images=True,
                 image_min_size=value,
@@ -226,43 +217,37 @@ def test_image_controls_must_be_nonnegative(
 
 @pytest.mark.parametrize("name", ["image_limit", "image_min_size"])
 def test_image_controls_require_including_images(
-    source: InputSource,
     name: str,
 ) -> None:
     with pytest.raises(InputError, match="--include-images"):
         if name == "image_limit":
-            build_ocr_request(source=source, model="ocr", image_limit=1)
+            ocr_request_factory(model="ocr", image_limit=1)
         else:
-            build_ocr_request(source=source, model="ocr", image_min_size=1)
+            ocr_request_factory(model="ocr", image_min_size=1)
 
 
 @pytest.mark.parametrize("timeout", [0, -1, float("nan"), float("inf")])
 def test_ocr_timeout_must_be_positive_and_finite(
-    source: InputSource,
     timeout: float,
 ) -> None:
     with pytest.raises(InputError, match="--timeout"):
-        build_ocr_request(source=source, model="ocr", timeout_seconds=timeout)
+        ocr_request_factory(model="ocr", timeout_seconds=timeout)
 
 
 def test_sub_millisecond_timeout_rounds_up_to_positive_millisecond(
     source: InputSource,
 ) -> None:
-    request = build_ocr_request(
-        source=source,
+    request = ocr_request_factory(
         model="ocr",
         timeout_seconds=0.0001,
-    )
+    )(source)
 
     assert request.timeout_ms == 1
 
 
-def test_ocr_timeout_too_large_for_milliseconds_is_rejected(
-    source: InputSource,
-) -> None:
+def test_ocr_timeout_too_large_for_milliseconds_is_rejected() -> None:
     with pytest.raises(InputError, match=r"--timeout.*too large"):
-        build_ocr_request(
-            source=source,
+        ocr_request_factory(
             model="ocr",
             timeout_seconds=1e306,
         )
@@ -271,15 +256,14 @@ def test_ocr_timeout_too_large_for_milliseconds_is_rejected(
 def test_transcription_builder_populates_and_deduplicates_timestamps(
     source: InputSource,
 ) -> None:
-    request = build_transcription_request(
-        source=source,
+    request = transcription_request_factory(
         model="voxtral-mini-latest",
         temperature=0.25,
         diarize=True,
         context_bias=("Mistral", "Codestral"),
         timestamps=("word", "segment", "word"),
         timeout_seconds=15,
-    )
+    )(source)
 
     assert request == TranscriptionRequest(
         source=source,
@@ -294,26 +278,23 @@ def test_transcription_builder_populates_and_deduplicates_timestamps(
 
 @pytest.mark.parametrize("model", ["", " ", "\t\n"])
 def test_blank_transcription_model_is_rejected(
-    source: InputSource,
     model: str,
 ) -> None:
     with pytest.raises(InputError, match="--model"):
-        build_transcription_request(source=source, model=model)
+        transcription_request_factory(model=model)
 
 
 @pytest.mark.parametrize("language", ["", " ", "\t\n"])
 def test_blank_language_is_rejected(
-    source: InputSource,
     language: str,
 ) -> None:
     with pytest.raises(InputError, match="--language"):
-        build_transcription_request(source=source, model="audio", language=language)
+        transcription_request_factory(model="audio", language=language)
 
 
-def test_v2_language_with_timestamps_rejected(source: InputSource) -> None:
+def test_v2_language_with_timestamps_rejected() -> None:
     with pytest.raises(InputError, match="Voxtral 2") as info:
-        build_transcription_request(
-            source=source,
+        transcription_request_factory(
             model="voxtral-mini-latest",
             language="en",
             timestamps=("segment",),
@@ -323,10 +304,9 @@ def test_v2_language_with_timestamps_rejected(source: InputSource) -> None:
     )
 
 
-def test_v3_word_timestamps_rejected(source: InputSource) -> None:
+def test_v3_word_timestamps_rejected() -> None:
     with pytest.raises(InputError, match="segment") as info:
-        build_transcription_request(
-            source=source,
+        transcription_request_factory(
             model="voxtral-small-transcribe-3",
             timestamps=("word",),
         )
@@ -335,62 +315,54 @@ def test_v3_word_timestamps_rejected(source: InputSource) -> None:
     )
 
 
-def test_v3_word_with_segment_also_rejected(source: InputSource) -> None:
+def test_v3_word_with_segment_also_rejected() -> None:
     with pytest.raises(InputError, match="segment"):
-        build_transcription_request(
-            source=source,
+        transcription_request_factory(
             model="voxtral-mini-transcribe-3",
             timestamps=("segment", "word"),
         )
 
 
 def test_v3_language_with_segment_allowed(source: InputSource) -> None:
-    request = build_transcription_request(
-        source=source,
+    request = transcription_request_factory(
         model="voxtral-small-transcribe-3",
         language="de",
         timestamps=("segment",),
-    )
+    )(source)
     assert request.language == "de"
     assert request.timestamps == ("segment",)
 
 
 def test_unknown_model_has_no_family_rules(source: InputSource) -> None:
-    request = build_transcription_request(
-        source=source,
+    request = transcription_request_factory(
         model="my-finetune",
         language="de",
         timestamps=("word",),
         diarize=True,
-    )
+    )(source)
     assert request.language == "de"
     assert request.timestamps == ("word",)
     assert request.diarize is True
 
 
 def test_v3_diarize_adds_segment_once(source: InputSource) -> None:
-    added = build_transcription_request(
-        source=source, model="voxtral-small-transcribe-3", diarize=True
-    )
+    added = transcription_request_factory(model="voxtral-small-transcribe-3", diarize=True)(source)
     assert added.timestamps == ("segment",)
-    present = build_transcription_request(
-        source=source,
+    present = transcription_request_factory(
         model="voxtral-small-transcribe-3",
         diarize=True,
         timestamps=("segment",),
-    )
+    )(source)
     assert present.timestamps == ("segment",)
 
 
 def test_v2_diarize_does_not_add_segment(source: InputSource) -> None:
-    request = build_transcription_request(source=source, model="voxtral-mini-latest", diarize=True)
+    request = transcription_request_factory(model="voxtral-mini-latest", diarize=True)(source)
     assert request.timestamps == ()
 
 
 def test_request_metadata_reflects_auto_added_segment(source: InputSource) -> None:
-    request = build_transcription_request(
-        source=source, model="voxtral-mini-transcribe-3", diarize=True
-    )
+    request = transcription_request_factory(model="voxtral-mini-transcribe-3", diarize=True)(source)
     assert transcription_request_metadata(request)["timestamps"] == ["segment"]
 
 
@@ -426,23 +398,20 @@ def test_default_transcription_model() -> None:
 
 @pytest.mark.parametrize("temperature", [float("nan"), float("inf"), -float("inf")])
 def test_temperature_must_be_finite(
-    source: InputSource,
     temperature: float,
 ) -> None:
     with pytest.raises(InputError, match="--temperature"):
-        build_transcription_request(
-            source=source,
+        transcription_request_factory(
             model="audio",
             temperature=temperature,
         )
 
 
 def test_temperature_has_no_undocumented_range(source: InputSource) -> None:
-    request = build_transcription_request(
-        source=source,
+    request = transcription_request_factory(
         model="audio",
         temperature=-100.5,
-    )
+    )(source)
 
     assert request.temperature == -100.5
 
@@ -450,26 +419,23 @@ def test_temperature_has_no_undocumented_range(source: InputSource) -> None:
 def test_context_bias_accepts_at_most_100_values(source: InputSource) -> None:
     accepted = tuple(f"value-{index}" for index in range(100))
     assert (
-        build_transcription_request(
-            source=source,
+        transcription_request_factory(
             model="audio",
             context_bias=accepted,
-        ).context_bias
+        )(source).context_bias
         == accepted
     )
 
     with pytest.raises(InputError, match="--context-bias"):
-        build_transcription_request(
-            source=source,
+        transcription_request_factory(
             model="audio",
             context_bias=(*accepted, "one-too-many"),
         )
 
 
-def test_context_bias_rejects_blank_values(source: InputSource) -> None:
+def test_context_bias_rejects_blank_values() -> None:
     with pytest.raises(InputError, match="--context-bias"):
-        build_transcription_request(
-            source=source,
+        transcription_request_factory(
             model="audio",
             context_bias=("valid", " "),
         )
@@ -478,19 +444,17 @@ def test_context_bias_rejects_blank_values(source: InputSource) -> None:
 def test_context_bias_preserves_values_and_order(source: InputSource) -> None:
     values = (" first ", "second", "first")
 
-    request = build_transcription_request(
-        source=source,
+    request = transcription_request_factory(
         model="audio",
         context_bias=values,
-    )
+    )(source)
 
     assert request.context_bias == values
 
 
-def test_timestamp_values_are_checked_at_runtime(source: InputSource) -> None:
+def test_timestamp_values_are_checked_at_runtime() -> None:
     with pytest.raises(InputError, match="--timestamps"):
-        build_transcription_request(
-            source=source,
+        transcription_request_factory(
             model="audio",
             timestamps=(cast(TimestampGranularity, "sentence"),),
         )
@@ -498,31 +462,25 @@ def test_timestamp_values_are_checked_at_runtime(source: InputSource) -> None:
 
 @pytest.mark.parametrize("timeout", [0, -1, float("nan"), float("inf")])
 def test_transcription_timeout_must_be_positive_and_finite(
-    source: InputSource,
     timeout: float,
 ) -> None:
     with pytest.raises(InputError, match="--timeout"):
-        build_transcription_request(
-            source=source,
+        transcription_request_factory(
             model="audio",
             timeout_seconds=timeout,
         )
 
 
-def test_transcription_timeout_too_large_for_milliseconds_is_rejected(
-    source: InputSource,
-) -> None:
+def test_transcription_timeout_too_large_for_milliseconds_is_rejected() -> None:
     with pytest.raises(InputError, match=r"--timeout.*too large"):
-        build_transcription_request(
-            source=source,
+        transcription_request_factory(
             model="audio",
             timeout_seconds=1e306,
         )
 
 
 def test_ocr_request_metadata_mirrors_request(source: InputSource) -> None:
-    request = build_ocr_request(
-        source=source,
+    request = ocr_request_factory(
         model="mistral-ocr-latest",
         pages="0,2-4",
         table_format="html",
@@ -531,7 +489,7 @@ def test_ocr_request_metadata_mirrors_request(source: InputSource) -> None:
         image_limit=3,
         confidence="word",
         timeout_seconds=10,
-    )
+    )(source)
     assert ocr_request_metadata(request) == {
         "model": "mistral-ocr-latest",
         "pages": "0,2-4",
@@ -549,15 +507,14 @@ def test_ocr_request_metadata_mirrors_request(source: InputSource) -> None:
 
 
 def test_transcription_request_metadata_mirrors_request(source: InputSource) -> None:
-    request = build_transcription_request(
-        source=source,
+    request = transcription_request_factory(
         model="voxtral-mini-latest",
         temperature=0.2,
         diarize=True,
         context_bias=("Mistral",),
         timestamps=("segment",),
         timeout_seconds=10,
-    )
+    )(source)
     assert transcription_request_metadata(request) == {
         "model": "voxtral-mini-latest",
         "language": None,
@@ -571,24 +528,22 @@ def test_transcription_request_metadata_mirrors_request(source: InputSource) -> 
 
 
 @pytest.mark.parametrize("retries", [-1, True, 2.0])
-def test_invalid_retries_are_rejected(source: InputSource, retries: object) -> None:
+def test_invalid_retries_are_rejected(retries: object) -> None:
     with pytest.raises(InputError, match="--retries"):
-        build_ocr_request(
-            source=source,
+        ocr_request_factory(
             model="m",
             retries=retries,  # ty: ignore[invalid-argument-type]  # invalid value on purpose
         )
     with pytest.raises(InputError, match="--retries"):
-        build_transcription_request(
-            source=source,
+        transcription_request_factory(
             model="m",
             retries=retries,  # ty: ignore[invalid-argument-type]  # invalid value on purpose
         )
 
 
 def test_request_metadata_includes_retries(source: InputSource) -> None:
-    ocr = build_ocr_request(source=source, model="m", retries=0)
-    transcription = build_transcription_request(source=source, model="m", retries=5)
+    ocr = ocr_request_factory(model="m", retries=0)(source)
+    transcription = transcription_request_factory(model="m", retries=5)(source)
 
     assert ocr_request_metadata(ocr)["retries"] == 0
     assert transcription_request_metadata(transcription)["retries"] == 5
