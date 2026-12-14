@@ -84,7 +84,7 @@ def test_commands_without_api_calls_do_not_load_the_sdk(tmp_path: Path) -> None:
     assert completed.returncode == 0, completed.stderr
     loaded = set(json.loads(completed.stdout))
     assert "moxtral" in loaded
-    assert loaded.isdisjoint({"mistralai", "pydantic", "httpx"})
+    assert loaded.isdisjoint({"mistralai", "pydantic", "httpx", "httpx2"})
 
 
 @pytest.mark.parametrize("module", [ocr_cli, transcribe_cli], ids=["ocr", "transcribe"])

@@ -21,8 +21,8 @@ classifiers = [
 ]
 dependencies = [
     "click>=8.4.2,<9",
-    "httpx>=0.28.1,<1",
-    "mistralai>=2.9.0,<3",
+    "httpx2>=2.13.0,<3",
+    "mistralai>=3.11.0,<4",
     "tomli-w>=1.2.0,<2",
 ]
 

@@ -78,15 +78,15 @@ def _status_code(error: Exception) -> int | None:
 
 
 def _is_timeout(error: Exception) -> bool:
-    import httpx
+    import httpx2
 
-    return isinstance(error, (TimeoutError, httpx.TimeoutException))
+    return isinstance(error, (TimeoutError, httpx2.TimeoutException))
 
 
 def _is_network_error(error: Exception) -> bool:
-    import httpx
+    import httpx2
 
-    return isinstance(error, (ConnectionError, httpx.NetworkError))
+    return isinstance(error, (ConnectionError, httpx2.NetworkError))
 
 
 def _api_error(status_code: int) -> ApiError:

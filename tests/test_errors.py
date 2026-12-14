@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 
-import httpx
+import httpx2
 import pytest
 
 from moxtral import errors as errors_module
@@ -85,7 +85,7 @@ def test_translate_exception_reads_raw_response_status() -> None:
     [
         (TimeoutError("secret body"), "The Mistral request timed out. Try again."),
         (
-            httpx.ReadTimeout("secret body"),
+            httpx2.ReadTimeout("secret body"),
             "The Mistral request timed out. Try again.",
         ),
         (
@@ -93,10 +93,11 @@ def test_translate_exception_reads_raw_response_status() -> None:
             "Could not connect to Mistral. Check your network and try again.",
         ),
         (
-            httpx.ConnectError("secret body"),
+            httpx2.ConnectError("secret body"),
             "Could not connect to Mistral. Check your network and try again.",
         ),
     ],
+    ids=["timeout", "read", "connection", "connect"],
 )
 def test_translate_exception_maps_transport_failures(
     error: Exception,
@@ -104,6 +105,7 @@ def test_translate_exception_maps_transport_failures(
 ) -> None:
     translated = translate_exception(error)
 
+    assert errors_module.error_code(translated) == "api_error"
     assert isinstance(translated, ApiError)
     assert str(translated) == expected
     assert "secret body" not in str(translated)

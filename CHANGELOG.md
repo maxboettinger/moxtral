@@ -6,6 +6,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Require `mistralai>=3.11.0,<4` and replace HTTPX with `httpx2>=2.13.0,<3`.
+
 ## [0.7.0] - 2026-12-14
 
 ### Changed

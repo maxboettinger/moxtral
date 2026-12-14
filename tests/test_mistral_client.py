@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import inspect
 import json
-from collections.abc import Callable, Mapping, Sequence
-from contextlib import AbstractContextManager
+from collections.abc import Callable, Generator, Mapping, Sequence
+from contextlib import AbstractContextManager, contextmanager
 from email import policy
+from email.message import MIMEPart
 from email.parser import BytesParser
 from io import BufferedReader
 from pathlib import Path
@@ -12,12 +13,14 @@ from types import TracebackType
 from typing import Self, cast
 from urllib.parse import parse_qs
 
-import httpx
+import httpx2
 import pytest
 from conftest import ANNOTATED_OCR_RESPONSE
 from mistralai.client import Mistral
+from mistralai.client.errors import SDKError
 from mistralai.client.utils.retries import RetryConfig
 
+from moxtral.errors import ApiError, error_code, format_debug_exception, translate_exception
 from moxtral.mistral_client import (
     MistralGateway,
     _retry_config,
@@ -610,43 +613,135 @@ def test_retry_config_budget_is_finite_for_huge_retry_counts() -> None:
     assert config.backoff.max_elapsed_time == expected
 
 
-def _wire_gateway(
-    payload: dict[str, object],
-    bodies: list[dict[str, object]],
-    *,
-    decode_body: Callable[[httpx.Request], dict[str, object]] | None = None,
+def _transport_gateway(
+    handle: Callable[[httpx2.Request], httpx2.Response],
 ) -> MistralGateway:
-    """Build a gateway on the real SDK client whose HTTP requests never leave the process."""
+    """Run the real SDK offline. The caller owns an injected HTTP client."""
 
-    def handle(http_request: httpx.Request) -> httpx.Response:
-        body = (
-            json.loads(http_request.content) if decode_body is None else decode_body(http_request)
-        )
-        bodies.append(body)
-        return httpx.Response(200, json=payload)
-
-    def factory(*, api_key: str) -> object:
-        return Mistral(api_key=api_key, client=httpx.Client(transport=httpx.MockTransport(handle)))
+    @contextmanager
+    def factory(*, api_key: str) -> Generator[Mistral, None, None]:
+        with (
+            httpx2.Client(transport=httpx2.MockTransport(handle)) as http_client,
+            Mistral(api_key=api_key, client=http_client) as client,
+        ):
+            yield client
 
     return MistralGateway("contract-test-only", client_factory=factory)
 
 
-def _decode_transcription_http_body(request: httpx.Request) -> dict[str, object]:
+def _wire_gateway(
+    payload: dict[str, object],
+    bodies: list[dict[str, object]],
+    *,
+    decode_body: Callable[[httpx2.Request], dict[str, object]] | None = None,
+) -> MistralGateway:
+    """Build a gateway on the real SDK client whose HTTP requests never leave the process."""
+
+    def handle(http_request: httpx2.Request) -> httpx2.Response:
+        body = (
+            json.loads(http_request.content) if decode_body is None else decode_body(http_request)
+        )
+        bodies.append(body)
+        return httpx2.Response(200, json=payload)
+
+    return _transport_gateway(handle)
+
+
+def _multipart_parts(request: httpx2.Request, name: str) -> list[MIMEPart]:
+    content_type = request.headers["content-type"]
+    message = BytesParser(policy=policy.default).parsebytes(
+        f"Content-Type: {content_type}\r\n\r\n".encode("ascii") + request.content
+    )
+    return [
+        part
+        for part in message.iter_parts()
+        if part.get_param("name", header="content-disposition") == name
+    ]
+
+
+def _decode_transcription_http_body(request: httpx2.Request) -> dict[str, object]:
     content_type = request.headers["content-type"]
     media_type, _, _ = content_type.partition(";")
     if media_type == "application/x-www-form-urlencoded":
         entries = parse_qs(request.content.decode("ascii"))["context_bias"]
     else:
         assert media_type == "multipart/form-data"
-        message = BytesParser(policy=policy.default).parsebytes(
-            f"Content-Type: {content_type}\r\n\r\n".encode("ascii") + request.content
-        )
-        entries = [
-            part.get_content()
-            for part in message.iter_parts()
-            if part.get_param("name", header="content-disposition") == "context_bias"
-        ]
+        entries = [part.get_content() for part in _multipart_parts(request, "context_bias")]
     return {"media_type": media_type, "context_bias": entries}
+
+
+@pytest.mark.parametrize(
+    "failure", [httpx2.ReadTimeout, httpx2.ConnectError], ids=["read", "connect"]
+)
+def test_transport_failure_classification(failure: type[httpx2.TransportError]) -> None:
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        raise failure("private detail", request=request)
+
+    with pytest.raises(failure) as raised:
+        _transport_gateway(handle).ocr(_wire_request())
+
+    translated = translate_exception(raised.value)
+    assert error_code(translated) == "api_error"
+    assert "private detail" not in str(translated)
+
+
+@pytest.mark.parametrize("status", [401, 422, 429, 503])
+def test_sdk_http_error_without_retries(tmp_path: Path, status: int) -> None:
+    audio = tmp_path / "call.mp3"
+    audio.write_bytes(b"audio")
+    requests: list[httpx2.Request] = []
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        return httpx2.Response(status, json={"detail": "private body: contract-test-only"})
+
+    with pytest.raises(SDKError) as raised:
+        _transport_gateway(handle).transcribe(
+            TranscriptionRequest(source=local_source(audio), model="voxtral", retries=0)
+        )
+
+    assert len(requests) == 1
+    translated = translate_exception(raised.value)
+    assert isinstance(translated, ApiError)
+    assert translated.status_code == status
+    assert "private body" not in str(translated)
+    assert "contract-test-only" not in str(translated)
+    debug = format_debug_exception(raised.value, secrets=["contract-test-only"])
+    assert "private body: [REDACTED]" in debug
+    assert "contract-test-only" not in debug
+
+
+def test_transcription_retry_preserves_file_and_timeout(tmp_path: Path) -> None:
+    audio = tmp_path / "call.mp3"
+    audio.write_bytes(b"audio\x00\xff")
+    requests: list[httpx2.Request] = []
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        if len(requests) == 1:
+            return httpx2.Response(503, headers={"Retry-After": "0"})
+        return httpx2.Response(
+            200, json={"model": "voxtral", "text": "hello", "usage": {}, "language": "en"}
+        )
+
+    result = _transport_gateway(handle).transcribe(
+        TranscriptionRequest(
+            source=local_source(audio), model="voxtral", retries=1, timeout_ms=8_500
+        )
+    )
+
+    assert result["text"] == "hello"
+    assert len(requests) == 2
+    for request in requests:
+        (part,) = _multipart_parts(request, "file")
+        assert part.get_filename() == "call.mp3"
+        assert part.get_payload(decode=True) == b"audio\x00\xff"
+        assert request.extensions["timeout"] == {
+            "connect": 8.5,
+            "read": 8.5,
+            "write": 8.5,
+            "pool": 8.5,
+        }
 
 
 @pytest.mark.parametrize("count", [101, 1000])
