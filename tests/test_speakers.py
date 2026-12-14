@@ -393,6 +393,81 @@ def test_extensible_pcm_matches_plain_pcm(tmp_path: Path, valid_bits: int) -> No
     assert fingerprint(path) == fingerprint(plain)
 
 
+_LAYOUT_PCM = bytes(range(256)) * 375  # 3 seconds of 16-bit stereo at 8 kHz
+
+
+def _layout_wav(mask: int, channels: int = 2, pcm: bytes = _LAYOUT_PCM) -> bytes:
+    fmt = struct.pack("<HHIIHH", 0xFFFE, channels, 8_000, 16_000 * channels, 2 * channels, 16)
+    guid = struct.pack("<I", 1) + bytes.fromhex("00001000800000aa00389b71")
+    return _riff(
+        wav_chunk(b"JUNK", b"odd"),
+        wav_chunk(b"fmt ", fmt + struct.pack("<HHI", 22, 16, mask) + guid),
+        wav_chunk(b"data", pcm),
+        wav_chunk(b"LIST", b"INFOprivate"),
+    )
+
+
+def _chunks(data: bytes) -> dict[bytes, bytes]:
+    found: dict[bytes, bytes] = {}
+    offset = 12
+    while offset < len(data):
+        chunk_id, size = struct.unpack_from("<4sI", data, offset)
+        found[chunk_id] = data[offset + 8 : offset + 8 + size]
+        offset += 8 + size + (size & 1)
+    return found
+
+
+def _upload(tmp_path: Path, data: bytes) -> tuple[bytes, str]:
+    clip = tmp_path / "clip.wav"
+    clip.write_bytes(data)
+    source = InputSource(kind=SourceKind.FILE, value=str(clip), filename=clip.name, path=clip)
+    references = read_speakers((f"A={clip}",))
+    request = transcription_request_factory(
+        model="voxtral-mini-transcribe-3", speaker_references=references
+    )(source)
+    return references[0].wav, request_fingerprint(transcription_request_metadata(request))
+
+
+def _plain_wav(pcm: bytes, channels: int) -> bytes:
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as writer:
+        writer.setparams((channels, 2, 8_000, len(pcm) // (2 * channels), "NONE", "not compressed"))
+        writer.writeframes(pcm)
+    return buffer.getvalue()
+
+
+def test_nondefault_channel_layouts_stay_distinct(tmp_path: Path) -> None:
+    pcm = _LAYOUT_PCM[:96_000]
+    uploads = {mask: _upload(tmp_path, _layout_wav(mask, pcm=pcm)) for mask in (0x3, 0xC, 0x30)}
+    for mask in (0xC, 0x30):
+        upload, _ = uploads[mask]
+        chunks = _chunks(upload)
+        assert list(chunks) == [b"fmt ", b"data"]
+        assert chunks[b"data"] == pcm
+        assert struct.unpack_from("<HHI", chunks[b"fmt "], 16)[2] == mask
+        assert _upload(tmp_path, upload) == uploads[mask]
+    assert uploads[0xC][0] != uploads[0x30][0]
+    assert uploads[0xC][1] != uploads[0x30][1]
+    assert uploads[0xC][1] != uploads[0x3][1]
+
+
+@pytest.mark.parametrize(
+    ("mask", "channels"),
+    [
+        pytest.param(0, 2, id="stereo-0"),
+        pytest.param(0x3, 2, id="stereo-lr"),
+        pytest.param(0, 1, id="mono-0"),
+        pytest.param(0x4, 1, id="mono-center"),
+    ],
+)
+def test_default_channel_layouts_become_plain_pcm(tmp_path: Path, mask: int, channels: int) -> None:
+    pcm = _LAYOUT_PCM[: 48_000 * channels]
+    plain = _plain_wav(pcm, channels)
+    upload, fingerprint = _upload(tmp_path, _layout_wav(mask, channels, pcm))
+    assert upload == plain
+    assert fingerprint == _upload(tmp_path, plain)[1]
+
+
 @pytest.mark.parametrize(
     "fields",
     [

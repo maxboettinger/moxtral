@@ -28,7 +28,9 @@ _EXTENSIBLE_TAG = 0xFFFE
 _PCM_SUBTYPE = bytes.fromhex("01000000 0000 1000 8000 00aa00389b71")
 _PCM_BIT_DEPTHS = frozenset({8, 16, 24, 32})
 _FMT_FIELDS = struct.Struct("<HHIIHH")
-_FMT_EXTENSION = struct.Struct("<HH4x16s")  # cbSize, valid bits, channel mask (unused), subtype
+_FMT_EXTENSION = struct.Struct("<HHI16s")  # cbSize, valid bits, channel mask, subtype
+# Masks that decoders treat like "unspecified" (0). Every other mask picks channels, so it stays.
+_DEFAULT_MASKS = {1: 0x4, 2: 0x3}
 _CHUNK_HEADER = struct.Struct("<4sI")
 
 
@@ -62,14 +64,17 @@ def _parse(position: int, value: str) -> tuple[str, str]:
     return name.strip(), path
 
 
-def _pcm_format(data: bytes, offset: int, size: int) -> tuple[int, bool]:
-    """Return the frame size and whether the reader needs a plain PCM tag."""
+def _pcm_format(data: bytes, offset: int, size: int) -> tuple[int, bool, int]:
+    """Return the frame size, whether the reader needs a plain PCM tag and the channel mask."""
     tag, channels, rate, byte_rate, alignment, bits = _FMT_FIELDS.unpack_from(data, offset)
     extensible = int(tag) == _EXTENSIBLE_TAG
+    mask = 0
     if extensible:
         if size < _FMT_FIELDS.size + _FMT_EXTENSION.size:
             raise _Rejected("is not uncompressed PCM audio.")
-        extra, valid_bits, subtype = _FMT_EXTENSION.unpack_from(data, offset + _FMT_FIELDS.size)
+        extra, valid_bits, mask, subtype = _FMT_EXTENSION.unpack_from(
+            data, offset + _FMT_FIELDS.size
+        )
         # cbSize counts the bytes after the two-byte size field itself.
         if size != _FMT_FIELDS.size + 2 + extra or not 0 < valid_bits <= bits:
             raise _Rejected("is not a valid WAV file.")
@@ -83,11 +88,11 @@ def _pcm_format(data: bytes, offset: int, size: int) -> tuple[int, bool]:
         raise _Rejected("is not a valid WAV file.")
     if byte_rate != rate * alignment:
         raise _Rejected("is not a valid WAV file.")
-    return int(alignment), extensible
+    return int(alignment), extensible, int(mask)
 
 
-def _validate_wav(data: bytes) -> tuple[io.BytesIO, int]:
-    """Check all chunk bounds and return the reader input and exact PCM byte count."""
+def _validate_wav(data: bytes) -> tuple[io.BytesIO, int, int]:
+    """Check all chunk bounds and return the reader input, PCM byte count and channel mask."""
     if len(data) < 12 or data[:4] != b"RIFF" or data[8:12] != b"WAVE":
         raise _Rejected("is not a WAV file.")
     end = 8 + int.from_bytes(data[4:8], "little")
@@ -99,6 +104,7 @@ def _validate_wav(data: bytes) -> tuple[io.BytesIO, int]:
     stream = io.BytesIO(data)
     frame_size = None
     data_size = None
+    mask = 0
     offset = 12
     while offset < end:
         body = offset + _CHUNK_HEADER.size
@@ -112,7 +118,7 @@ def _validate_wav(data: bytes) -> tuple[io.BytesIO, int]:
         if chunk_id == b"fmt ":
             if frame_size is not None or size < _FMT_FIELDS.size:
                 raise _Rejected("is not a valid WAV file.")
-            frame_size, extensible = _pcm_format(data, body, size)
+            frame_size, extensible, mask = _pcm_format(data, body, size)
             if extensible:
                 # Python 3.11 only reads tag 1. wave skips the remaining fmt bytes.
                 stream.seek(body)
@@ -133,12 +139,33 @@ def _validate_wav(data: bytes) -> tuple[io.BytesIO, int]:
 
     if data_size is None:
         raise _Rejected("is not a valid WAV file.")
-    return stream, data_size
+    return stream, data_size, mask
+
+
+def _with_channel_mask(params: wave._wave_params, pcm: bytes, mask: int) -> bytes:
+    """Rebuild a PCM WAV whose header keeps the channel mask, which `wave` cannot write."""
+    bits = params.sampwidth * 8
+    alignment = params.nchannels * params.sampwidth
+    fmt = _FMT_FIELDS.pack(
+        _EXTENSIBLE_TAG,
+        params.nchannels,
+        params.framerate,
+        params.framerate * alignment,
+        alignment,
+        bits,
+    ) + _FMT_EXTENSION.pack(22, bits, mask, _PCM_SUBTYPE)
+    body = b"WAVE"
+    for chunk_id, chunk in ((b"fmt ", fmt), (b"data", pcm)):
+        body += _CHUNK_HEADER.pack(chunk_id, len(chunk)) + chunk + b"\x00" * (len(chunk) & 1)
+    return b"RIFF" + struct.pack("<I", len(body)) + body
 
 
 def _clean_wav(data: bytes) -> bytes:
-    """Check the clip and return it rebuilt as a bare PCM WAV with the same frames."""
-    stream, data_size = _validate_wav(data)
+    """Check the clip and return it rebuilt as a bare PCM WAV with the same frames.
+
+    The result is plain PCM unless the channel mask assigns channels in a way plain PCM cannot say.
+    """
+    stream, data_size, mask = _validate_wav(data)
     try:
         with wave.open(stream, "rb") as reader:
             params = reader.getparams()
@@ -150,6 +177,9 @@ def _clean_wav(data: bytes) -> bytes:
             pcm = reader.readframes(frames)
             if len(pcm) != data_size:
                 raise _Rejected("is truncated.")
+
+        if mask not in (0, _DEFAULT_MASKS.get(params.nchannels)):
+            return _with_channel_mask(params, pcm, mask)
 
         clean = io.BytesIO()
         with wave.open(clean, "wb") as writer:
