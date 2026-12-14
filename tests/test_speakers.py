@@ -10,8 +10,15 @@ from unittest.mock import patch
 import pytest
 from conftest import make_wav, wav_bytes, wav_chunk
 
+from moxtral.dedupe import request_fingerprint
 from moxtral.errors import InputError
-from moxtral.models import SpeakerReference
+from moxtral.models import (
+    InputSource,
+    SourceKind,
+    SpeakerReference,
+    transcription_request_factory,
+    transcription_request_metadata,
+)
 from moxtral.speakers import read_speakers
 
 MAX_CLIP = 8 * 1024 * 1024
@@ -346,6 +353,63 @@ def _with_field(offset: int, value: int, size: int = 4) -> bytes:
 
 
 _FMT = wav_chunk(b"fmt ", struct.pack("<HHIIHH", 1, 1, 8_000, 16_000, 2, 16))
+
+
+def _extensible_wav(
+    *,
+    extension_size: int = 22,
+    valid_bits: int = 24,
+    subtype: int = 1,
+    alignment: int = 3,
+    guid_tail: int = 0x71,
+    trim: int = 0,
+) -> bytes:
+    fmt = struct.pack("<HHIIHH", 0xFFFE, 1, 8_000, 24_000, alignment, 24)
+    guid = struct.pack("<I", subtype) + bytes.fromhex("00001000800000aa00389b") + bytes([guid_tail])
+    extension = struct.pack("<HHI", extension_size, valid_bits, 4) + guid
+    return _riff(
+        wav_chunk(b"JUNK", b"odd"),
+        wav_chunk(b"fmt ", fmt + extension[: len(extension) - trim]),
+        wav_chunk(b"data", b"\x10" * 72_000),
+        wav_chunk(b"LIST", b"INFOprivate"),
+    )
+
+
+@pytest.mark.parametrize("valid_bits", [24, 20])
+def test_extensible_pcm_matches_plain_pcm(tmp_path: Path, valid_bits: int) -> None:
+    path = tmp_path / "extended.wav"
+    path.write_bytes(_extensible_wav(valid_bits=valid_bits))
+    plain = make_wav(tmp_path, width=3, fill=16)
+    source = InputSource(kind=SourceKind.FILE, value=str(plain), filename=plain.name, path=plain)
+
+    def fingerprint(clip: Path) -> str:
+        references = read_speakers((f"A={clip}",))
+        assert references[0].wav == plain.read_bytes()
+        request = transcription_request_factory(
+            model="voxtral-mini-transcribe-3", speaker_references=references
+        )(source)
+        return request_fingerprint(transcription_request_metadata(request))
+
+    assert fingerprint(path) == fingerprint(plain)
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        pytest.param({"extension_size": 21}, id="small"),
+        pytest.param({"extension_size": 23}, id="large"),
+        pytest.param({"trim": 1}, id="cut"),
+        pytest.param({"valid_bits": 0}, id="zero"),
+        pytest.param({"valid_bits": 25}, id="wide"),
+        pytest.param({"subtype": 3}, id="float"),
+        pytest.param({"guid_tail": 0}, id="guid"),
+        pytest.param({"alignment": 2}, id="align"),
+    ],
+)
+def test_bad_extensible_wav_fails_safely(tmp_path: Path, fields: dict[str, int]) -> None:
+    error = _bad(_extensible_wav(**fields), tmp_path)
+    _assert_safe(error, str(tmp_path), "bad.wav", "Alice", "private", position=2)
+
 
 _BAD: list[Any] = [
     pytest.param(lambda: b"", "empty", id="empty"),

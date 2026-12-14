@@ -23,8 +23,12 @@ _GENERIC_LABEL = re.compile(r"speaker_[0-9]+")
 # surrogates from undecodable arguments.
 _FORBIDDEN_NAME_CATEGORIES = frozenset({"Cc", "Cs", "Zl", "Zp"})
 _PCM_TAG = 1
+_EXTENSIBLE_TAG = 0xFFFE
+# KSDATAFORMAT_SUBTYPE_PCM in little-endian GUID layout.
+_PCM_SUBTYPE = bytes.fromhex("01000000 0000 1000 8000 00aa00389b71")
 _PCM_BIT_DEPTHS = frozenset({8, 16, 24, 32})
 _FMT_FIELDS = struct.Struct("<HHIIHH")
+_FMT_EXTENSION = struct.Struct("<HH4x16s")  # cbSize, valid bits, channel mask (unused), subtype
 _CHUNK_HEADER = struct.Struct("<4sI")
 
 
@@ -58,19 +62,32 @@ def _parse(position: int, value: str) -> tuple[str, str]:
     return name.strip(), path
 
 
-def _pcm_frame_size(data: bytes, offset: int) -> int:
+def _pcm_format(data: bytes, offset: int, size: int) -> tuple[int, bool]:
+    """Return the frame size and whether the reader needs a plain PCM tag."""
     tag, channels, rate, byte_rate, alignment, bits = _FMT_FIELDS.unpack_from(data, offset)
-    if tag != _PCM_TAG or bits not in _PCM_BIT_DEPTHS:
+    extensible = int(tag) == _EXTENSIBLE_TAG
+    if extensible:
+        if size < _FMT_FIELDS.size + _FMT_EXTENSION.size:
+            raise _Rejected("is not uncompressed PCM audio.")
+        extra, valid_bits, subtype = _FMT_EXTENSION.unpack_from(data, offset + _FMT_FIELDS.size)
+        # cbSize counts the bytes after the two-byte size field itself.
+        if size != _FMT_FIELDS.size + 2 + extra or not 0 < valid_bits <= bits:
+            raise _Rejected("is not a valid WAV file.")
+        if subtype != _PCM_SUBTYPE:
+            raise _Rejected("is not uncompressed PCM audio.")
+    elif tag != _PCM_TAG:
+        raise _Rejected("is not uncompressed PCM audio.")
+    if bits not in _PCM_BIT_DEPTHS:
         raise _Rejected("is not uncompressed PCM audio.")
     if not channels or not rate or alignment != channels * (bits // 8):
         raise _Rejected("is not a valid WAV file.")
     if byte_rate != rate * alignment:
         raise _Rejected("is not a valid WAV file.")
-    return int(alignment)
+    return int(alignment), extensible
 
 
-def _validate_wav(data: bytes) -> int:
-    """Check all chunk bounds and return the exact number of PCM bytes."""
+def _validate_wav(data: bytes) -> tuple[io.BytesIO, int]:
+    """Check all chunk bounds and return the reader input and exact PCM byte count."""
     if len(data) < 12 or data[:4] != b"RIFF" or data[8:12] != b"WAVE":
         raise _Rejected("is not a WAV file.")
     end = 8 + int.from_bytes(data[4:8], "little")
@@ -79,6 +96,7 @@ def _validate_wav(data: bytes) -> int:
     if end != len(data):
         raise _Rejected("is not a valid WAV file.")
 
+    stream = io.BytesIO(data)
     frame_size = None
     data_size = None
     offset = 12
@@ -94,7 +112,12 @@ def _validate_wav(data: bytes) -> int:
         if chunk_id == b"fmt ":
             if frame_size is not None or size < _FMT_FIELDS.size:
                 raise _Rejected("is not a valid WAV file.")
-            frame_size = _pcm_frame_size(data, body)
+            frame_size, extensible = _pcm_format(data, body, size)
+            if extensible:
+                # Python 3.11 only reads tag 1. wave skips the remaining fmt bytes.
+                stream.seek(body)
+                stream.write(struct.pack("<H", _PCM_TAG))
+                stream.seek(0)
         elif chunk_id == b"data":
             # wave rounds down the frame count when the last frame is incomplete.
             if frame_size is None or data_size is not None or size % frame_size:
@@ -110,14 +133,14 @@ def _validate_wav(data: bytes) -> int:
 
     if data_size is None:
         raise _Rejected("is not a valid WAV file.")
-    return data_size
+    return stream, data_size
 
 
 def _clean_wav(data: bytes) -> bytes:
     """Check the clip and return it rebuilt as a bare PCM WAV with the same frames."""
-    data_size = _validate_wav(data)
+    stream, data_size = _validate_wav(data)
     try:
-        with wave.open(io.BytesIO(data), "rb") as reader:
+        with wave.open(stream, "rb") as reader:
             params = reader.getparams()
             frames = params.nframes
             if frames < MIN_CLIP_SECONDS * params.framerate:

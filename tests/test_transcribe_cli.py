@@ -1092,7 +1092,9 @@ def test_speaker_cli_keeps_private_data_out_of_output(
         assert not files
 
 
-@pytest.mark.parametrize("case", ["url", "bad-url", "syntax", "clip", "model", "word"])
+@pytest.mark.parametrize(
+    "case", ["url", "bad-url", "late-url", "syntax", "clip", "empty", "model", "word"]
+)
 @pytest.mark.parametrize("mode", [(), ("--dry-run",)], ids=["run", "dry"])
 def test_speaker_usage_errors_precede_runner(
     harness: Harness,
@@ -1109,8 +1111,10 @@ def test_speaker_usage_errors_precede_runner(
     args, message = {
         "url": ([signed], "source 2"),
         "bad-url": (["https://[bad?private-signature"], "source 2"),
+        "late-url": (["", signed], "source 3"),
         "syntax": (["--speaker", "private-input"], "--speaker 2"),
         "clip": (["--speaker", f"Other={signed}"], "--speaker 2"),
+        "empty": (["--speaker", "Other="], "--speaker 2"),
         "model": (["--model", "private-input"], "--model"),
         "word": (["--timestamps", "word"], "--timestamps"),
     }[case]
@@ -1283,13 +1287,16 @@ def test_sdk_segment_failures_save_and_skip_the_private_paid_result(
         assert private not in result.output + rerun.output + saved + index + caplog.text
 
 
-def test_speaker_mixed_local_sources_no_save(harness: Harness, tmp_path: Path) -> None:
+@pytest.mark.parametrize("bad_source", ["missing.mp3", ""], ids=["missing", "empty"])
+def test_speaker_mixed_local_sources_no_save(
+    harness: Harness, tmp_path: Path, bad_source: str
+) -> None:
     harness.gateway.response = {
         "segments": [{"start": 0, "end": 2, "text": "Hi", "speaker_id": "Ada"}],
     }
     result = harness.invoke(
         str(make_audio(tmp_path)),
-        "missing.mp3",
+        bad_source,
         str(make_audio(tmp_path, "last.mp3")),
         "--speaker",
         f"Ada={make_wav(tmp_path)}",
@@ -1299,6 +1306,7 @@ def test_speaker_mixed_local_sources_no_save(harness: Harness, tmp_path: Path) -
     assert result.exit_code == 1
     records = parse_ndjson(result.stdout)
     assert [r["status"] for r in records] == ["ok", "error", "ok", "summary"]
+    assert cast("dict[str, JSONValue]", records[1]["error"])["code"] == "input_error"
     assert records[-1]["succeeded"] == 2 and records[-1]["failed"] == 1
     first, last = harness.gateway.requests
     assert isinstance(first, TranscriptionRequest) and isinstance(last, TranscriptionRequest)

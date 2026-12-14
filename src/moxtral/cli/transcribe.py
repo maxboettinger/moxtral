@@ -61,6 +61,8 @@ def _read_context_bias_entries(path: Path) -> tuple[str, ...]:
 def _require_local_recordings(sources: tuple[str, ...]) -> None:
     # Even an unprocessed URL would appear in the runner's abort records.
     for position, source in enumerate(sources, start=1):
+        if not source:
+            continue  # The runner reports empty recordings as per-source input errors.
         try:
             require_local_path(source)
         except InputError as error:
