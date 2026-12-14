@@ -1549,6 +1549,33 @@ def test_map_cut_at_second_reference(tmp_path: Path, case: str) -> None:
     assert result["extra"] == ["Before [REDACTED]\nAfter this."] * len(cuts)
 
 
+def test_reencoded_and_cut_echoes_are_private_after_the_sdk(tmp_path: Path) -> None:
+    hidden = "J\u00f6rg/\U0001f600"
+    references = (_REFERENCES[0], SpeakerReference(hidden, _SAM_WAV))
+    key = r'"J\u00F6rg\/\uD83D\ude00"'
+    assert json.loads(key) == hidden
+    whole = f'{{{key}: "{_SAM_CLIP}", "id": 7}}'
+    cut = f'{{"Alice": "{_ALICE_CLIP[:64]}", {key}: "{_SAM_CLIP[:9]}...'
+    folded = f"[{_SAM_CLIP[:76]}\n{_SAM_CLIP[76:88]}]\nA caller speaks."
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        texts = [whole, json.dumps(whole), cut, json.dumps(cut), folded]
+        return httpx2.Response(200, json=_speaker_payload(text=folded, extra=texts))
+
+    result = _transport_gateway(handle).transcribe(_speaker_request(tmp_path, references))
+    speech = "[[REDACTED]]\nA caller speaks."
+    assert result == _speaker_payload(
+        text=speech,
+        extra=[
+            '[REDACTED], "id": 7}',
+            r'[REDACTED], \"id\": 7}"',
+            "[REDACTED]...",
+            '[REDACTED]..."',
+            speech,
+        ],
+    )
+
+
 def test_redacted_keys_stay_distinct_without_growing_with_each_collision(tmp_path: Path) -> None:
     def handle(request: httpx2.Request) -> httpx2.Response:
         keys = {_ALICE_CLIP[:size]: size for size in range(32, 288)}

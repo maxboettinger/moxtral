@@ -1,25 +1,60 @@
-"""Recognize speaker reference echoes in free text and serialized request maps."""
+"""Recognize speaker reference echoes in free text and serialized request maps.
+
+An echo may be serialized up to three times, use any valid JSON spelling, be folded into
+lines and stop anywhere. So names are compared after decoding and clips by their content.
+"""
 
 from __future__ import annotations
 
-import json
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 
-_WHITESPACE = r"(?:\s|\\{1,2}[rnt])"
-_SPACE = _WHITESPACE + "*+"
+_LAYERS = range(3)  # How often the text around a map may have been serialized.
+_ESCAPE = r"\\{1,7}"  # Three nested strings need at most seven backslashes per escape.
+_HEX = "[0-9a-fA-F]"
+_SPACE = rf"(?:\s|{_ESCAPE}[rnt])*+"
+_BLANK = rf"(?:[^\S\r\n]|{_ESCAPE}t)"
+_QUOTE = rf'(?:(?:{_ESCAPE})?"|{_ESCAPE}u0022)'
 _GAP = re.compile(_SPACE)
-_FOLD = re.compile(_WHITESPACE + "++")
-_BREAK = re.compile(r"(?:[\r\n]|\\{1,2}[rn])")
-_CHUNK = re.compile(r"(?:[A-Za-z0-9+/_-]++|\\{1,2}/)++={0,2}")
-_PLAIN = str.maketrans("-_", "+/", "\\")
-_SYMBOLS = {"+": "[+-]", "/": r"\\{0,2}[/_]"}
+_COLON = re.compile(rf"{_SPACE}:")
+_COMMA = re.compile(rf"{_SPACE},{_SPACE}")
+_BRACE = re.compile(rf"{_SPACE}\}}")
+_LINE_END = re.compile(rf'{_BLANK}*+(?=["\r\n]|\Z)')
+# JSON that is not a string. A truncation marker such as [truncated] is not JSON.
+_OTHER_VALUE = re.compile(
+    rf"{_SPACE}(?:-?\d|(?:true|false|null)\b|\{{{_SPACE}(?:{_QUOTE}|\}})"
+    rf"|\[{_SPACE}(?:{_QUOTE}|[\[{{\]]|-?\d[\d.eE+-]*+{_SPACE}[,\]]))"
+)
+# What is left of an escape or a surrogate pair after a cut.
+_CUT_ESCAPE = re.compile(
+    rf"(?:{_ESCAPE}u[dD][89abAB]{_HEX}{{2}}(?!{_ESCAPE}u[dD][c-fC-F]{_HEX}{{2}}))?"
+    rf'(?:{_ESCAPE}u{_HEX}{{0,3}}(?!{_HEX})|(?:\\\\){{1,3}}(?=")|{_ESCAPE}(?=[^"\\/bfnrtu]|\Z))?'
+)
+# Base64 symbols, also URL-safe or escaped. A whole clip must stay one fast regex run.
+_DATA = re.compile(
+    rf"(?:[A-Za-z0-9+/_-]++|{_ESCAPE}/"
+    rf"|{_ESCAPE}u00(?:2[bdfBDF]|3[0-9]|[46][1-9a-fA-F]|[57][0-9aA]|5[fF]))++"
+    rf"(?:=|{_ESCAPE}u003[dD]){{0,2}}"
+)
+_DATA_ESCAPE = re.compile(rf"{_ESCAPE}(?:u00({_HEX}{{2}})|/)")
+_URL_SAFE = str.maketrans("-_", "+/")
 _HEADER = 16  # RIFF, size and WAVE
-_END_VALUE = re.compile(rf'(?:\.\.\.|…| \(truncated\))?{_SPACE}\\?"')
-_END_MAP = re.compile(rf"{_SPACE}\}}")
-_SEPARATOR = re.compile(rf"{_SPACE},")
-_VALUE = re.compile(rf'{_SPACE}:{_SPACE}\\?"')
-_CUT = re.compile(r'(?:[ \t]|\\{1,2}t)*+"?(?=[\r\n]|\Z)')
+# RIFF alone, or any continuation this long, is data. Shorter matches may be a word.
+_EVIDENCE = 4
+_NOTE = (
+    r"[^\w\r\n]{0,8}(?:truncated|snip(?:ped)?|omitted|elided"
+    r"|\d+\W{1,2}(?:more\W)?(?:chars?|characters|bytes))\b"
+)
+_ELISION = re.compile(rf"{_SPACE}(?:\.{{2,}}|…|{_NOTE}[^\w\r\n]{{0,8}}){_SPACE}")
+# What may stand between a cut value and its closing quote.
+_TAIL = re.compile(rf"\W*|{_NOTE}.*", re.DOTALL)
+_TAIL_LIMIT = 64
+_SPEECH = re.compile(rf"['\u2019]\w|[,;:.!?]?{_BLANK}++(?!{_NOTE})[\"'(“\u2018]?\w")
+_SURROGATES = re.compile(r"[\ud800-\udbff][\udc00-\udfff]")
+_SIMPLE_ESCAPES = {
+    **{char: char for char in '"\\/'},
+    **{"b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"},
+}
 
 
 def _skip_space(text: str, pos: int) -> int:
@@ -28,132 +63,217 @@ def _skip_space(text: str, pos: int) -> int:
     return match.end()
 
 
+def _char(text: str, pos: int, depth: int) -> tuple[str, int]:
+    """Read one character from inside `depth` nested JSON strings.
+
+    The result is empty where the string ends, is cut or is not valid JSON.
+    """
+    if depth == 0:
+        return text[pos : pos + 1], pos + 1
+    char, end = _char(text, pos, depth - 1)
+    if char < " " or char == '"':
+        return "", pos
+    if char != "\\":
+        return char, end
+    kind, end = _char(text, end, depth - 1)
+    if kind != "u":
+        return _SIMPLE_ESCAPES.get(kind, ""), end
+    digits = ""
+    for _ in range(4):
+        digit, end = _char(text, end, depth - 1)
+        digits += digit
+    if not re.fullmatch(_HEX + "{4}", digits):
+        return "", pos
+    return chr(int(digits, 16)), end
+
+
+def _decode(text: str, pos: int, depth: int, limit: int) -> tuple[str, list[int]]:
+    """Decode a string's content, with the raw offset before each character and at the end."""
+    content, offsets = "", [pos]
+    while len(content) < limit:
+        char, pos = _char(text, pos, depth)
+        if not char:
+            break
+        if content and _SURROGATES.fullmatch(content[-1] + char):
+            char = (content[-1] + char).encode("utf-16", "surrogatepass").decode("utf-16")
+            content = content[:-1]
+            offsets.pop()
+        content += char
+        offsets.append(pos)
+    return content, offsets
+
+
+def _data(raw: str) -> str:
+    """Return matched base64 symbols in the spelling of the submitted clips."""
+    if "\\" in raw:
+        raw = _DATA_ESCAPE.sub(lambda m: chr(int(m[1], 16)) if m[1] else "/", raw)
+    return raw.translate(_URL_SAFE)
+
+
+def _symbol(char: str) -> str:
+    forms = char + {"+": "-", "/": "_"}.get(char, "")
+    codes = "|".join(f"{ord(form):02x}" for form in forms)
+    slash = "/|" if char == "/" else ""
+    return rf"(?:[{re.escape(forms)}]|{_ESCAPE}(?:{slash}u00(?i:{codes})))"
+
+
+def _shared_start(text: str, candidates: Iterable[str]) -> int:
+    """Count the characters that the text shares with the start of the closest candidate."""
+
+    def shared(other: str) -> int:
+        size = min(len(text), len(other))
+        return next((i for i in range(size) if text[i] != other[i]), size)
+
+    return max(map(shared, candidates))
+
+
+def _dangling_end(text: str, end: int, pos: int) -> int:
+    """Drop a comma that a cut left at the end of a line, but not one that leads into prose."""
+    rest = _CUT_ESCAPE.match(text, pos)
+    assert rest
+    if rest.end() > pos or pos == len(text) or text[pos] == '"':
+        return rest.end()
+    newline = text.rfind("\n", end, pos)
+    return end if newline < 0 else newline
+
+
 class ReferenceEchoes:
     def __init__(self, clips: Mapping[str, str]) -> None:
         self.clips = clips
+        # A key this much longer than every name is not a submitted one.
+        self._key_limit = max(map(len, clips), default=0) + 256
         # Bound the pattern by the eight WAV headers. Never compile the PCM as a regex.
         headers = {clip[:_HEADER] for clip in clips.values()}
-        self._header = re.compile(
-            "|".join(_SPACE.join(_SYMBOLS.get(c, c) for c in header) for header in headers)
+        header = "|".join(_SPACE.join(map(_symbol, header)) for header in headers)
+        self._start = re.compile(
+            rf"(?P<quote>{_QUOTE})?\{{{_SPACE}(?={_QUOTE})|,{_SPACE}(?={_QUOTE})|(?P<clip>{header})"
         )
-        self.start = re.compile(rf'"?\{{|,{_SPACE}(?=\\?")|(?P<clip>{self._header.pattern})')
-        self.keys: dict[str, str] = {}
-        for name, clip in clips.items():
-            for ascii_only in (True, False):
-                key = json.dumps(name, ensure_ascii=ascii_only)
-                self.keys[key] = clip
-                for outer_ascii in (True, False):
-                    self.keys[json.dumps(key, ensure_ascii=outer_ascii)[1:-1]] = clip
 
     def is_entry(self, value: str, *, transcript: bool) -> bool:
         """A transcript field can share a name with a reference and still contain speech."""
         value = value.strip()
-        header = self._header.match(value)
-        if not header:
-            return False
-        return not transcript or value[self._clip_end(value, header) :] in ("", "...", "…")
+        end, size = self._clip_end(value, 0)
+        if transcript:
+            return size >= _HEADER and value[end:] in ("", "...", "…")
+        return size >= _EVIDENCE
 
-    def _clip_end(self, text: str, header: re.Match[str]) -> int:
-        """Only extend across a fold if the next encoded line belongs to the same clip."""
-        first = _CHUNK.match(text, header.end())
-        end = first.end() if first else header.end()
-        if not _FOLD.match(text, end):
-            return end
-        prefix = _FOLD.sub("", header[0]).translate(_PLAIN)
-        if first:
-            prefix += first[0].translate(_PLAIN)
-        clips = [clip for clip in self.clips.values() if clip.startswith(prefix)]
-        offset = len(prefix)
-        while fold := _FOLD.match(text, end):
-            chunk = _CHUNK.match(text, fold.end())
-            if not chunk:
-                break
-            block = chunk[0].translate(_PLAIN)
-            clips = [clip for clip in clips if clip.startswith(block, offset)]
+    def _clip_end(self, text: str, pos: int) -> tuple[int, int]:
+        """Follow a clip from its first byte across folds. Return its end and symbol count."""
+        clips = list(self.clips.values())
+        end, size, offset = pos, 0, 0
+        while chunk := _DATA.match(text, _skip_space(text, pos)):
+            block = _data(chunk[0])
+            clips = [clip for clip in clips if clip.startswith(block[:_EVIDENCE], offset)]
             if not clips:
                 break
-            offset += len(block)
+            # Without a gap there is no telling where data ends, so take the whole run.
+            clips = [clip for clip in clips if clip.startswith(block, offset)]
             pos = chunk.end()
-            complete = any(clip.startswith("=", offset) or offset == len(clip) for clip in clips)
-            # A header's worth of matching data can stand alone. Shorter fragments
-            # need a line or value boundary so we don't eat the A in "A caller speaks".
-            if (
-                not complete
-                and len(block) < _HEADER
-                and pos < len(text)
-                and not _BREAK.match(text, pos)
-                and not text.startswith(('"', r"\"", "...", "…", " (truncated)"), pos)
-            ):
+            offset += len(block)
+            complete = any(clip[offset : offset + 1] in ("", "=") for clip in clips)
+            # Keep the A in "A caller speaks", unless what follows continues the clip.
+            if complete or offset - size >= _EVIDENCE or not _SPEECH.match(text, pos):
+                end, size = pos, offset
+            if complete or not clips:
                 break
-            end = pos
-            if complete:
-                break
-        return end
+        # A shortened clip may still show its last bytes, as in UklGR...AAAA.
+        if size >= _EVIDENCE and (gap := _ELISION.match(text, end)):
+            chunk = _DATA.match(text, gap.end())
+            last = _data(chunk[0]).rstrip("=") if chunk else ""
+            endings = (clip.rstrip("=").endswith(last) for clip in self.clips.values())
+            if chunk and len(last) >= _EVIDENCE and any(endings):
+                end = chunk.end()
+        return end, size
 
-    def _cut_pair(self, text: str, pos: int) -> int | None:
-        """After a verified entry, a cut can fall anywhere in the next key or value."""
-        start = _skip_space(text, pos)
-        if cut := _CUT.match(text, start):
-            return cut.end()
-        for key, clip in self.keys.items():
-            end = start
-            quote = r"\"" if key.startswith("\\") else '"'
-            # The key includes its own spaces and escapes. Between the remaining tokens
-            # a pretty printer may insert literal or JSON-escaped whitespace.
-            cut = None
-            for index, char in enumerate(key + ":" + quote + clip[:_HEADER]):
-                at = _skip_space(text, end) if index >= len(key) else end
-                if not text.startswith(char, at):
-                    break
-                end = at + 1
-                # "After this" may start with the next character of a folded header.
-                if index >= len(key) - 1:
-                    cut = _CUT.match(text, end) or cut
-            cut = _CUT.match(text, end) or cut
-            if cut:
-                return cut.end()
-        # Preserve the line break introducing speech after a dangling comma.
-        newline = text.rfind("\n", pos, start)
-        return newline if newline >= pos and not text.startswith(('"', r"\""), start) else None
+    def _pair_end(self, text: str, pos: int, depth: int, *, cut: bool) -> tuple[int, bool] | None:
+        """Return the end of a name-to-clip pair and whether its value is closed.
 
-    def _map_end(self, text: str, match: re.Match[str]) -> int:
+        With `cut`, the text may stop anywhere in the pair. The caller then knows from an
+        earlier pair that this is a reference map. Other fields and prose return None.
+        """
+        _, start = _char(text, pos, depth)
+        key, offsets = _decode(text, start, depth + 1, self._key_limit)
+        quote, end = _char(text, offsets[-1], depth)
+        colon = _COLON.match(text, end) if quote == '"' else None
+        if quote != '"' or key not in self.clips:
+            if colon or not cut:
+                return None
+            size = _shared_start(key, self.clips)
+            return self._cut_end(text, offsets[size], key[size : size + 1])
+        if not colon:
+            return (end, False) if cut else None
+        value = _skip_space(text, colon.end())
+        quote, start = _char(text, value, depth)
+        if quote != '"':
+            if not cut or _OTHER_VALUE.match(text, value):
+                return None
+            partial = self._cut_end(text, value, "")
+            return partial if partial and partial[0] > value else (colon.end(), False)
+        end, size = self._clip_end(text, start)
+        if size < _EVIDENCE and not cut:
+            return None
+        tail, offsets = _decode(text, end, depth + 1, _TAIL_LIMIT)
+        # Up to three symbols that could also be a word, as in "Uk (truncated)".
+        short = 0
+        if size < _EVIDENCE:
+            rests = (clip[size:_EVIDENCE] for clip in self.clips.values())
+            short = _shared_start(tail, rests)
+        quote, close = _char(text, offsets[-1], depth)
+        if quote == '"' and _TAIL.fullmatch(tail[short:]):
+            return close, True
+        if size >= _EVIDENCE:
+            return self._cut_end(text, end, "")
+        return None if quote == '"' else self._cut_end(text, offsets[short], tail[short:][:1])
+
+    @staticmethod
+    def _cut_end(text: str, pos: int, following: str) -> tuple[int, bool] | None:
+        """A word that runs on past the matched part belongs to another field."""
+        if following.isalnum():
+            return None
+        match = _CUT_ESCAPE.match(text, pos)
+        assert match
+        return match.end(), False
+
+    def _map_end(self, text: str, match: re.Match[str]) -> int | None:
         """Read known pairs, stopping before any unrelated field or surrounding prose."""
-        end = pos = match.end()
+        pos = match.end()
+        depth = next((d for d in _LAYERS if _char(text, pos, d)[0] == '"'), None)
+        if depth is None:
+            return None
+        end = None
         while True:
-            start = _skip_space(text, pos)
-            key = next((k for k in self.keys if text.startswith(k, start)), None)
-            value = _VALUE.match(text, start + len(key)) if key else None
-            header = self._header.match(text, value.end()) if value else None
-            if not header:
-                if end != pos:
-                    end = self._cut_pair(text, pos) or end
+            if end is not None and _char(text, pos, depth)[0] != '"':
+                end = _dangling_end(text, end, pos)
                 break
-            end = self._clip_end(text, header)
-            close = _END_VALUE.match(text, end)
-            if not close:
+            pair = self._pair_end(text, pos, depth, cut=end is not None)
+            if not pair:
                 break
-            end = close.end()
-            separator = _SEPARATOR.match(text, end)
-            if not separator:
-                if match[0].endswith("{") and (brace := _END_MAP.match(text, end)):
+            end, closed = pair
+            if not closed:
+                blank = _LINE_END.match(text, end)
+                end = blank.end() if blank else end
+                break
+            comma = _COMMA.match(text, end)
+            if not comma:
+                if not match[0].startswith(",") and (brace := _BRACE.match(text, end)):
                     end = brace.end()
                 break
-            pos = separator.end()
-        if end > match.end() and match[0].startswith('"') and text.startswith('"', end):
-            return end + 1
+            pos = comma.end()
         return end
 
     def clean_text(self, text: str) -> str:
         parts: list[str] = []
         start = pos = 0
-        while match := self.start.search(text, pos):
+        while match := self._start.search(text, pos):
             pos = match.end()
-            if match.lastgroup == "clip":
-                end = self._clip_end(text, match)
+            if match["clip"]:
+                end = max(pos, self._clip_end(text, match.start())[0])
             else:
                 end = self._map_end(text, match)
-                if end == pos:
+                if end is None:
                     continue
+                if (quote := match["quote"]) and text.startswith(quote, end):
+                    end += len(quote)
             before = pos if match[0].startswith(",") else match.start()
             parts.extend((text[start:before], "[REDACTED]"))
             start = pos = end

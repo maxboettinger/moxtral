@@ -1,0 +1,184 @@
+from __future__ import annotations
+
+import base64
+import json
+import re
+
+import pytest
+from conftest import wav_bytes
+
+from moxtral._reference_echoes import ReferenceEchoes
+
+# Every character class a JSON encoder may escape: non-ASCII, slash, quote, backslash, astral.
+_HIDDEN = 'Jörg/"青\\ 😀 Z'
+_FIRST = base64.b64encode(wav_bytes(fill=0)).decode()
+_SECOND = base64.b64encode(wav_bytes(fill=255)).decode()
+_MARKERS = ["", "...", "…", "..", " [truncated]", " (truncated)", "<snip>", "[12 more bytes]", "]"]
+
+
+def _echoes() -> ReferenceEchoes:
+    return ReferenceEchoes({"Alice": _FIRST, _HIDDEN: _SECOND, "Sam": _SECOND})
+
+
+def _units(text: str, digits: str) -> str:
+    raw = text.encode("utf-16-be")
+    codes = [raw[i : i + 2].hex() for i in range(0, len(raw), 2)]
+    if digits == "upper":
+        codes = [code.upper() for code in codes]
+    elif digits == "mixed":
+        codes = [code[:2].upper() + code[2:] for code in codes]
+    return "".join(rf"\u{code}" for code in codes)
+
+
+def _token(text: str, style: str) -> str:
+    """Encode one JSON string in a valid spelling that `json.dumps` need not produce."""
+    if style == "slash":
+        token = json.dumps(text, ensure_ascii=False).replace("/", r"\/")
+    elif style == "html":
+        # Some web encoders escape these so that the JSON is safe inside a page.
+        token = json.dumps(text).replace(r"\"", _units('"', "lower"))
+        for char in "+=/":
+            token = token.replace(char, _units(char, "upper"))
+    else:
+        token = f'"{_units(text, style)}"'
+    assert json.loads(token) == text
+    return token
+
+
+def _nest(text: str, layers: int, *, quotes: bool = False) -> str:
+    """Serialize already serialized text again, leaving out the outer quotes."""
+    for _ in range(layers):
+        text = json.dumps(text, ensure_ascii=False)[1:-1]
+        if quotes:
+            text = text.replace(r"\"", _units('"', "lower"))
+    return text
+
+
+@pytest.mark.parametrize("layers", [0, 1, 2])
+@pytest.mark.parametrize("style", ["slash", "lower", "upper", "mixed", "html"])
+def test_any_json_spelling_of_a_pair_is_private(style: str, layers: int) -> None:
+    key = _token(_HIDDEN, style)
+    pair = f"{key}: {_token(_SECOND[:100], 'html' if style == 'html' else 'slash')}"
+    texts = {
+        f"Got {{{pair}}} back.": "Got [REDACTED] back.",
+        f'Got {{"id": 7, {pair}, "ok": "J\\u00F6"}}': (
+            'Got {"id": 7, [REDACTED], "ok": "J\\u00F6"}'
+        ),
+        f'Got {{{key}: "present"}} back.': f'Got {{{key}: "present"}} back.',
+    }
+    for text, expected in texts.items():
+        for quotes in (False, True):
+            nested = _nest(text, layers, quotes=quotes)
+            assert _echoes().clean_text(nested) == _nest(expected, layers, quotes=quotes)
+
+
+@pytest.mark.parametrize("layers", [0, 1, 2])
+@pytest.mark.parametrize("marker", _MARKERS)
+@pytest.mark.parametrize("style", ["slash", "lower"])
+def test_every_cut_in_a_second_pair_is_private(style: str, marker: str, layers: int) -> None:
+    first = _nest(f'{{"Alice": "{_FIRST[:80]}", ', layers)
+    second = _nest(f'{_token(_HIDDEN, style)}: "{_SECOND[:24]}', layers)
+    for size in range(1, len(second) + 1):
+        text = f"Before {first}{second[:size]}{marker}\nA caller speaks."
+        cleaned = _echoes().clean_text(text)
+        # A cut before the colon or the value may leave the space that preceded the marker.
+        assert re.sub(r"(?<=\[REDACTED\]) +", "", cleaned) == (
+            f"Before [REDACTED]{marker.lstrip()}\nA caller speaks."
+        ), second[:size]
+
+
+@pytest.mark.parametrize(
+    "short", ["UklG...", "Uk…", "Uk (truncated)", "...", "", "[12 more bytes]"]
+)
+def test_shortened_values_do_not_end_a_map(short: str) -> None:
+    pairs = {"Alice": _FIRST[:40] + "...", "Sam": short, _HIDDEN: short}
+    text = json.dumps(pairs, indent=2)
+    assert _echoes().clean_text(f"Got {text}, then.") == "Got [REDACTED], then."
+    assert _echoes().clean_text(f"Got {text[:-9]}").startswith("Got [REDACTED]")
+
+
+def test_a_named_pair_cut_inside_the_wav_header_is_private() -> None:
+    assert _echoes().clean_text('{"Sam": "UklGRi... then more') == "[REDACTED]... then more"
+    assert _echoes().clean_text(r'{"Sam": "UklGRi\u00') == "[REDACTED]"
+    assert _echoes().clean_text("UklGRi... then more") == "UklGRi... then more"
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        '"Sam": "present"',
+        '"Sam": "Unknown"',
+        '"Sam": "(unknown)"',
+        '"Sam": 1.5',
+        '"Sam": null',
+        '"Sam": ["a"]',
+        '"Sam": {"a": 1}',
+        '"Samantha": "ok"',
+        '"Sa": "ok"',
+        '"Sam-2": "ok"',
+        '"J\\u00F6rg": "ok"',
+        '"status',
+        '"Samantha',
+    ],
+)
+@pytest.mark.parametrize("layers", [0, 1])
+def test_unrelated_fields_after_a_pair_survive(field: str, layers: int) -> None:
+    text = _nest(f'{{"Alice": "{_FIRST[:80]}", {field}', layers)
+    assert _echoes().clean_text(text) == "[REDACTED]" + _nest(f", {field}", layers)
+
+
+@pytest.mark.parametrize("fold", ["\n", "\r\n  ", r"\n", r"\\r\\n", " "])
+@pytest.mark.parametrize(
+    "after",
+    ["", "]", ")", "}>", '"', "'", "`", "|", "*", "...]", "…", " [truncated]", "--snip--", "\n"],
+)
+def test_truncated_folds_end_at_any_punctuation(after: str, fold: str) -> None:
+    for clip in (_FIRST, _SECOND):
+        for size in range(1, 30):
+            text = f"[{clip[:76]}{fold}{clip[76 : 76 + size]}{after}"
+            cleaned = _echoes().clean_text(text)
+            # Dashes are URL-safe base64 symbols, so a glued marker goes with the fragment.
+            if after == "--snip--":
+                if size >= 4:
+                    assert cleaned == "[[REDACTED]"
+            else:
+                assert cleaned == f"[[REDACTED]{after}", size
+
+
+@pytest.mark.parametrize("fold", ["\n", "\r\n  ", r"\n", " "])
+@pytest.mark.parametrize(
+    "speech",
+    ["A caller speaks.", "A, B and C.", "A. Then", "A's turn.", 'A "new" caller.', "A (new) one."],
+)
+def test_speech_after_a_truncated_fold_survives(speech: str, fold: str) -> None:
+    assert _FIRST[80] == "A"
+    for data in (_FIRST[:80], _FIRST[:76] + fold + _FIRST[76:80]):
+        assert _echoes().clean_text(data + fold + speech) == f"[REDACTED]{fold}{speech}"
+    assert _echoes().clean_text(f"[{_FIRST[:80]}] {speech}") == f"[[REDACTED]] {speech}"
+
+
+def test_the_visible_end_of_a_shortened_clip_is_private() -> None:
+    short = f"{_FIRST[:20]}...{_FIRST[-12:]}"
+    assert _echoes().clean_text(f"Got {short}, then.") == "Got [REDACTED], then."
+    assert _echoes().clean_text(json.dumps({"Sam": short, "id": 7})) == '[REDACTED], "id": 7}'
+    assert _echoes().clean_text(f"{_FIRST[:20]}... then more.") == "[REDACTED]... then more."
+
+
+@pytest.mark.parametrize("width", [1, 2, 3, 4, 8, 76])
+@pytest.mark.parametrize("fold", ["\n", " ", r"\n"])
+def test_folds_of_any_width_are_private(fold: str, width: int) -> None:
+    clip = _SECOND[:200]
+    wrapped = fold.join(clip[i : i + width] for i in range(0, len(clip), width))
+    assert _echoes().clean_text(f"Got {wrapped}] now.") == "Got [REDACTED]] now."
+
+
+@pytest.mark.parametrize("kind", ["folds", "slashes", "fields", "backslashes", "quotes"])
+def test_long_text_is_cleaned(kind: str) -> None:
+    clip = base64.b64encode(b"RIFF\x10\x10\x80\x00WAVE" + b"\xff\x00\x7f\x3f" * (2 << 20)).decode()
+    echoes = ReferenceEchoes({"Sam": clip})
+    if kind == "folds":
+        clip = "\n".join(clip[i : i + 76] for i in range(0, len(clip), 76))
+    elif kind == "slashes":
+        clip = clip.replace("/", r"\/")
+    noise = {"fields": ', "Sa": 1', "backslashes": "\\", "quotes": ',"'}.get(kind, "x") * 200_000
+    assert echoes.clean_text(f'{noise} {{"Sam": "{clip}"}} then.') == f"{noise} [REDACTED] then."
