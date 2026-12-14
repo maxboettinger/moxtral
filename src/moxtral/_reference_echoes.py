@@ -47,7 +47,10 @@ _NOTE = (
     r"[^\w\r\n]{0,8}(?:truncated|snip(?:ped)?|omitted|elided"
     r"|\d+\W{1,2}(?:more\W)?(?:chars?|characters|bytes))\b"
 )
-_ELISION = re.compile(rf"{_SPACE}(?:\.{{2,}}|…|{_NOTE}[^\w\r\n]{{0,8}}){_SPACE}")
+_DOTS = rf"\.{{2,}}|…|{_ESCAPE}u2026"
+_ELISION = re.compile(rf"{_SPACE}(?:{_DOTS}|{_NOTE}[^\w\r\n]{{0,8}}){_SPACE}")
+# A marker such as [...] or [truncated] that stands in for a whole value.
+_MARKER = re.compile(rf"\[{_SPACE}(?:{_DOTS}|{_NOTE}[^\w\r\n\]]{{0,8}}){_SPACE}\]")
 # What may stand between a cut value and its closing quote.
 _TAIL = re.compile(rf"\W*|{_NOTE}.*", re.DOTALL)
 _TAIL_LIMIT = 64
@@ -231,13 +234,15 @@ class ReferenceEchoes:
     def _clip_end(self, text: str, pos: int, *, pair: bool = False) -> tuple[int, int]:
         """Follow a clip from its first byte across folds. Return its end and symbol count.
 
-        In a known pair any matching fold of four symbols is data. Other text can hold speech.
+        In a known pair a fold that matches a clip exactly is data. Other text can hold speech.
         """
         clips = list(self.clips.values())
         end, size, offset = pos, 0, 0
         if uri := _AUDIO_URI.match(text, _skip_space(text, pos)):
             pos = uri.end()
         for block, next_pos in _chunks(text, pos):
+            # No JSON string holds a raw line break, so text after one is outside the value.
+            broken = any(char in "\r\n" for char in text[pos : _skip_space(text, pos)])
             # Unrelated audio URIs can also begin with RIFF. Compare the available header.
             evidence = _HEADER if uri and not offset else _EVIDENCE
             clips = [clip for clip in clips if clip.startswith(block[:evidence], offset)]
@@ -255,11 +260,15 @@ class ReferenceEchoes:
             if complete:
                 pos = _padding_end(text, pos, max(padding))
             # Defer a short word before prose until another matching fold confirms it.
-            word = len(block) < _EVIDENCE or (
-                not pair
-                and len(block) < _HEADER
-                and block.isalpha()
-                and (block.islower() or block.istitle())
+            # In a known pair a fold that matches a clip exactly is data.
+            exact = pair and bool(clips) and not (broken and len(block) < _EVIDENCE)
+            word = not exact and (
+                len(block) < _EVIDENCE
+                or (
+                    len(block) < _HEADER
+                    and block.isalpha()
+                    and (block.islower() or block.istitle())
+                )
             )
             if complete or not size or not word or not _SPEECH.match(text, pos):
                 end, size = pos, offset
@@ -270,8 +279,13 @@ class ReferenceEchoes:
             end = _suffix_end(text, gap.end(), self.clips.values()) or end
         return end, size
 
-    def _pair_end(self, text: str, pos: int, depth: int, *, cut: bool) -> tuple[int, bool] | None:
-        """Return the end of a name-to-clip pair and whether its value is closed.
+    def _pair_end(
+        self, text: str, pos: int, depth: int, *, cut: bool
+    ) -> tuple[int, int | None] | None:
+        """Return the end of a name-to-clip pair and where the map may go on after its value.
+
+        The map ends at a value that is cut. A cut marker such as [...] stays visible, so the
+        map goes on after it.
 
         With `cut`, the text may stop anywhere in the pair. The caller then knows from an
         earlier pair that this is a reference map. Other fields and prose return None.
@@ -286,7 +300,7 @@ class ReferenceEchoes:
             size = _shared_start(key, self.clips)
             return self._cut_end(text, offsets[size], key[size : size + 1])
         if not colon:
-            return (end, False) if cut else None
+            return (end, None) if cut else None
         value = _skip_space(text, colon.end())
         quote, start = _char(text, value, depth)
         if quote != '"':
@@ -298,8 +312,10 @@ class ReferenceEchoes:
                 first, _ = _char(text, _skip_space(text, start), depth)
                 if first in {'"', "{", "[", "]"} or not _ELISION.match(text, start):
                     return None
+                if marker := _MARKER.match(text, value):
+                    return colon.end(), marker.end()
             partial = self._cut_end(text, value, "")
-            return partial if partial and partial[0] > value else (colon.end(), False)
+            return partial if partial and partial[0] > value else (colon.end(), None)
         end, size = self._clip_end(text, start, pair=True)
         if size < _EVIDENCE and not cut:
             return None
@@ -311,58 +327,69 @@ class ReferenceEchoes:
             short = _shared_start(tail, rests)
         quote, close = _char(text, offsets[-1], depth)
         if quote == '"' and _TAIL.fullmatch(tail[short:]):
-            return close, True
+            return close, close
         if size >= _EVIDENCE:
             return self._cut_end(text, end, "")
         return None if quote == '"' else self._cut_end(text, offsets[short], tail[short:][:1])
 
     @staticmethod
-    def _cut_end(text: str, pos: int, following: str) -> tuple[int, bool] | None:
+    def _cut_end(text: str, pos: int, following: str) -> tuple[int, None] | None:
         """A word that runs on past the matched part belongs to another field."""
         if following.isalnum():
             return None
         match = _CUT_ESCAPE.match(text, pos)
         assert match
-        return match.end(), False
+        return match.end(), None
 
-    def _map_end(self, text: str, match: re.Match[str]) -> int | None:
-        """Read known pairs, stopping before any unrelated field or surrounding prose."""
+    def _map_end(
+        self, text: str, match: re.Match[str], *, known: bool
+    ) -> tuple[int, int | None] | None:
+        """Read known pairs, stopping before any unrelated field or surrounding prose.
+
+        Return the end and, after a cut marker, where the next pair of the same map starts.
+        `known` says that the match starts such a pair.
+        """
         pos = match.end()
         depth = next((d for d in _LAYERS if _char(text, pos, d)[0] == '"'), None)
         if depth is None:
             return None
-        end = None
+        end = resume = None
         while True:
             if end is not None and _char(text, pos, depth)[0] != '"':
                 end = _dangling_end(text, end, pos)
                 break
-            pair = self._pair_end(text, pos, depth, cut=end is not None)
+            pair = self._pair_end(text, pos, depth, cut=known or end is not None)
             if not pair:
                 break
-            end, closed = pair
-            if not closed:
+            end, after = pair
+            if after is None:
                 blank = _LINE_END.match(text, end)
                 end = blank.end() if blank else end
                 break
-            comma = _COMMA.match(text, end)
+            comma = _COMMA.match(text, after)
+            if after != end:
+                resume = comma.end() if comma else None
+                break
             if not comma:
                 if not match[0].startswith(",") and (brace := _BRACE.match(text, end)):
                     end = brace.end()
                 break
             pos = comma.end()
-        return end
+        return None if end is None else (end, resume)
 
     def clean_text(self, text: str) -> str:
         parts: list[str] = []
         start = pos = 0
+        resume = None
         while match := self._start.search(text, pos):
             pos = match.end()
             if match["clip"]:
                 end = max(pos, self._clip_end(text, match.start())[0])
             else:
-                end = self._map_end(text, match)
-                if end is None:
+                found = self._map_end(text, match, known=pos == resume)
+                if found is None:
                     continue
+                end, resume = found
                 if (quote := match["quote"]) and text.startswith(quote, end):
                     end += len(quote)
             before = pos if match[0].startswith(",") else match.start()

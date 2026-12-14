@@ -1713,3 +1713,24 @@ def test_matching_word_in_an_echoed_pair_is_private(tmp_path: Path) -> None:
     result = _transport_gateway(handle).transcribe(_speaker_request(tmp_path, references))
     cut = '[REDACTED]: see diagnostic"}'
     assert result == _speaker_payload(extra=[{}, cut, json.dumps(cut)[1:]])
+
+
+def test_short_folds_and_successive_markers_in_echoed_pairs_are_private(tmp_path: Path) -> None:
+    word = "Thisdiagnose"
+    silence = wav_bytes(fill=3)
+    wav = silence[:57] + base64.b64decode(word) + silence[66:]
+    references = (SpeakerReference("PrivateAlias", wav), *_REFERENCES)
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        (part,) = _multipart_parts(request, "speaker_references")
+        clip = json.loads(cast(bytes, part.get_payload(decode=True)))["PrivateAlias"]
+        short = json.dumps({"PrivateAlias": f"{clip[:76]}\n{word[:3]}: see diagnostic"})
+        markers = f'{{"PrivateAlias": "{clip[:76]}", "Alice": [...], "Sam Lee": […]}}'
+        extra = [short, json.dumps(short), markers, json.dumps(markers)]
+        return httpx2.Response(200, json=_speaker_payload(extra=extra))
+
+    result = _transport_gateway(handle).transcribe(_speaker_request(tmp_path, references))
+    cut = '[REDACTED]: see diagnostic"}'
+    kept = "[REDACTED] [...], [REDACTED] […]}"
+    nested = [json.dumps(text)[1:] for text in (cut, kept)]
+    assert result == _speaker_payload(extra=[cut, nested[0], kept, nested[1]])

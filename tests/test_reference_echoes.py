@@ -320,3 +320,48 @@ def test_equals_sign_after_a_cut_clip_stays() -> None:
         assert padded.clean_text(f"{wrapped} = the answer.") == "[REDACTED] = the answer."
         short = f"{data[:76]}...{data[-40:]}\n{clip[len(data) :]}"
         assert padded.clean_text(f"{short} = the answer.") == "[REDACTED] = the answer."
+
+
+@pytest.mark.parametrize("layers", [0, 1, 2])
+@pytest.mark.parametrize("fold", ["\n", "\r\n  ", " "], ids=["lf", "crlf", "sp"])
+def test_any_exact_fold_in_a_known_pair_is_private(fold: str, layers: int) -> None:
+    word = "Thisdiagnose"
+    clip = _RAMP[:76] + word + _RAMP[88:]
+    echoes = ReferenceEchoes({"Sam": clip, "Alice": _FIRST})
+    for size in range(1, len(word) + 1):
+        value = clip[:76] + fold + word[:size] + ": see diagnostic"
+        for refs in ({"Sam": value}, {"Alice": _FIRST[:76], "Sam": value}):
+            text = _nest(json.dumps(refs), layers)
+            assert echoes.clean_text(text) == _nest('[REDACTED]: see diagnostic"}', layers), size
+        assert echoes.clean_text(value) == "[REDACTED]" + fold + word[:size] + ": see diagnostic"
+    # Only the first four symbols match, so the word is speech.
+    value = clip[:76] + fold + "Thisdetails: see diagnostic"
+    for refs in ({"Sam": value}, {"Alice": _FIRST[:76], "Sam": value}):
+        kept = json.dumps(fold + "Thisdetails: see diagnostic")[1:] + "}"
+        assert echoes.clean_text(_nest(json.dumps(refs), layers)) == _nest(
+            "[REDACTED]" + kept, layers
+        )
+
+
+_BRACKETS = ["[...]", "[…]", "[ … ]", "[ ... ]", "[truncated]", "[12 more bytes]", "[--snip--]"]
+
+
+@pytest.mark.parametrize("layers", [0, 1, 2])
+@pytest.mark.parametrize("first", range(len(_BRACKETS)))
+def test_successive_cut_markers_in_a_known_map(first: int, layers: int) -> None:
+    echoes = ReferenceEchoes({"Alice": _FIRST, "Sam": _SECOND, "Ann": _SECOND, _HIDDEN: _SECOND})
+    a, b, c = (_BRACKETS[(first + i) % len(_BRACKETS)] for i in range(3))
+    hidden = json.dumps(_HIDDEN, ensure_ascii=False)
+    head = f'{{"Alice": "{_FIRST[:76]}", "Sam": {a},"Ann" :{b} , {hidden}: {c}'
+    redacted = f"[REDACTED] {a},[REDACTED]{b} , [REDACTED] {c}"
+    for rest, kept in [
+        (', "id": 7}', ', "id": 7}'),
+        ("}", "}"),
+        (', "Bob": [true]}', ', "Bob": [true]}'),
+        (f', "Sam": "{_SECOND[:30]}', ", [REDACTED]"),
+    ]:
+        assert echoes.clean_text(_nest(head + rest, layers)) == _nest(redacted + kept, layers)
+    # A valid array or an unrelated field after a marker stays.
+    for field in ('"Ann": [true]', '"Ann": ["..."]', '"id": [...]', '"Ann": "present"'):
+        text = f'{{"Alice": "{_FIRST[:76]}", "Sam": {a}, {field}}}'
+        assert echoes.clean_text(_nest(text, layers)) == _nest(f"[REDACTED] {a}, {field}}}", layers)
