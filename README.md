@@ -256,9 +256,9 @@ exists — no charge, no network call:
   run's `--format`/`--stdout` needs — a Markdown-only save doesn't dedupe a
   run that also needs the JSON envelope. With `--stdout` or `--output-dir`, the
   files this run uses must also be readable; otherwise the next older match is
-  used. Without one, `--stdout` alone processes the source, and `--output-dir`
-  fails it with `persistence_error` and no API call; `--force` processes it
-  again.
+  used. Without one, the source is processed again, except that `--output-dir`
+  fails it with `persistence_error` and no API call when a file `--format`
+  selects is unreadable; `--force` processes it again.
 
 A skip prints `Skipping duplicate: SOURCE (existing result from TIMESTAMP;
 use --force to reprocess).` plus one `Existing: PATH` line per artifact on

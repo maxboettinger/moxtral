@@ -19,9 +19,10 @@ and `transcribe` (audio -> text). Both commands share one output and error model
    operation, content, and request options within `--dedupe-window` days
    (default `30`), with existing files still covering this run's needs. With
    `--stdout` or `--output-dir`, those files must be readable, else an older
-   match is used. With `--stdout` alone and no readable match, the source is
-   processed; with `--output-dir`, it fails with `persistence_error` and no API
-   call (`--force` processes it again).
+   match is used. With no readable match, the source is processed again.
+   Only with `--output-dir` and an unreadable file that `--format` selects does
+   it fail with `persistence_error` and no API call (`--force` processes it
+   again).
    Skips need no API key; a run where every source is a duplicate exits `0`
    with no network calls. With `--output-dir`, a skip copies the saved files
    into that directory. `--force` bypasses (and still records the new

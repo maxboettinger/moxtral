@@ -578,3 +578,20 @@ def test_config_help_mentions_moxtral_home() -> None:
     result = CliRunner().invoke(cli, ["--help"])
 
     assert "MOXTRAL_HOME" in result.output
+
+
+@pytest.mark.parametrize("arguments", [["path"], ["show"]], ids=["path", "show"])
+def test_default_config_key_is_redacted_when_config_names_another_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, arguments: list[str]
+) -> None:
+    secret = "sk-default-config-key"
+    home = tmp_path / "home"
+    monkeypatch.setenv("MOXTRAL_HOME", str(home))
+    ConfigStore(home / "config.toml").set("api-key", secret)
+    folder = tmp_path / secret
+    folder.mkdir()
+
+    result = CliRunner().invoke(cli, ["--config", str(folder), "config", *arguments])
+
+    assert secret not in result.stdout
+    assert secret not in result.stderr

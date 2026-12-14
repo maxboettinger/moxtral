@@ -26,8 +26,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Breaking**: `config set`, `config show`, and `config unset` exit 3, not 1,
   on a broken config file. `config path` only prints the path and exits 0.
 - **Breaking**: a directory as `--config` is a configuration error like any other
-  unusable config file: `config set|show|unset`, `ocr`, and `transcribe` exit 3,
-  a dry run ignores it, and `config path` prints it and exits 0. It used to fail
+  unusable config file: `config set|show|unset` exit 3, `ocr` and `transcribe`
+  exit 3 only when they need the config file (not with `MISTRAL_API_KEY` set or
+  when every source is a duplicate), a dry run ignores it, and `config path` prints it and exits 0. It used to fail
   with exit 2 as a usage error.
 - **Breaking**: `config set api-key` without `--stdin` fails with exit 2 when
   stdin is not a terminal. It used to read the key from the pipe. Add `--stdin`.

@@ -27,8 +27,9 @@ class AppContext:
 
     @property
     def secret_config_paths(self) -> tuple[Path, ...]:
-        """Return the config files whose keys must be redacted."""
-        return self.given_config_paths or (self.config_path,)
+        """Return the config files whose keys must be redacted, the default one always."""
+        paths = (default_config_path(), *(self.given_config_paths or (self.config_path,)))
+        return tuple(dict.fromkeys(paths))
 
 
 def _set_context(ctx: click.Context, updated: AppContext) -> None:

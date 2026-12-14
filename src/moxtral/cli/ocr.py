@@ -47,10 +47,11 @@ def create_result_store() -> ResultStore:
     short_help="Extract text from documents and images.",
     epilog="\b\nExamples:\n  moxtral ocr document.pdf\n  moxtral ocr --pages 0,2-4 document.pdf\n\n"
     "\b\nExit codes:\n"
-    "  0  Success.\n"
-    "  1  At least one source failed.\n"
-    "  2  Usage error.\n"
-    "  3  Setup failed, such as a missing API key or unreadable config.\n\n"
+    "  0    Success.\n"
+    "  1    At least one source failed.\n"
+    "  2    Usage error.\n"
+    "  3    Setup failed, such as a missing API key or unreadable config.\n"
+    "  130  Interrupted (Ctrl-C).\n\n"
     "Use --debug and --config before or after the command.",
 )
 @click.argument("sources", metavar="SOURCE...", nargs=-1, required=True)
