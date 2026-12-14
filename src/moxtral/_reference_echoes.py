@@ -30,6 +30,10 @@ _CUT_ESCAPE = re.compile(
     rf"(?:{_ESCAPE}u[dD][89abAB]{_HEX}{{2}}(?!{_ESCAPE}u[dD][c-fC-F]{_HEX}{{2}}))?"
     rf'(?:{_ESCAPE}u{_HEX}{{0,3}}(?!{_HEX})|(?:\\\\){{1,3}}(?=")|{_ESCAPE}(?=[^"\\/bfnrtu]|\Z))?'
 )
+_AUDIO_URI = re.compile(
+    rf'data:audio(?:/|{_ESCAPE}(?:/|u002f))[\w.+-]+(?:;[^,;"\r\n]++)*;base64,',
+    re.IGNORECASE,
+)
 # Base64 symbols, also URL-safe or escaped. A whole clip must stay one fast regex run.
 _DATA = re.compile(
     rf"(?:[A-Za-z0-9+/_-]++|{_ESCAPE}/"
@@ -161,9 +165,13 @@ class ReferenceEchoes:
         """Follow a clip from its first byte across folds. Return its end and symbol count."""
         clips = list(self.clips.values())
         end, size, offset = pos, 0, 0
+        if uri := _AUDIO_URI.match(text, _skip_space(text, pos)):
+            pos = uri.end()
         while chunk := _DATA.match(text, _skip_space(text, pos)):
             block = _data(chunk[0])
-            clips = [clip for clip in clips if clip.startswith(block[:_EVIDENCE], offset)]
+            # Unrelated audio URIs can also begin with RIFF. Compare the available header.
+            evidence = _HEADER if uri and not offset else _EVIDENCE
+            clips = [clip for clip in clips if clip.startswith(block[:evidence], offset)]
             if not clips:
                 break
             # Without a gap there is no telling where data ends, so take the whole run.

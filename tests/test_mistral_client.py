@@ -1362,6 +1362,21 @@ def test_echoed_references_are_removed_from_the_response(tmp_path: Path) -> None
     )
 
 
+def test_audio_data_uri_maps_hide_names_after_the_sdk(tmp_path: Path) -> None:
+    references = (SpeakerReference("PrivateAlias", _SAM_WAV), _REFERENCES[0])
+    unrelated = {"Alice": "data:audio/wav;base64,SGVsbG8="}
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        (part,) = _multipart_parts(request, "speaker_references")
+        clips = json.loads(cast(bytes, part.get_payload(decode=True)))
+        echo = {"PrivateAlias": "data:audio/wav;base64," + clips["PrivateAlias"]}
+        extra = [echo, json.dumps(echo), json.dumps(json.dumps(echo)), unrelated]
+        return httpx2.Response(200, json=_speaker_payload(extra=extra))
+
+    result = _transport_gateway(handle).transcribe(_speaker_request(tmp_path, references))
+    assert result == _speaker_payload(extra=[{}, "[REDACTED]", "[REDACTED]", unrelated])
+
+
 def test_formatted_maps_and_clip_fragments_are_private(tmp_path: Path) -> None:
     hidden = 'Jörg "{青}"'
     wav = wav_bytes(fill=255)

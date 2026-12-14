@@ -73,6 +73,31 @@ def test_any_json_spelling_of_a_pair_is_private(style: str, layers: int) -> None
 
 
 @pytest.mark.parametrize("layers", [0, 1, 2])
+@pytest.mark.parametrize("style", ["slash", "html"])
+def test_audio_data_uri_pairs_preserve_other_values_and_speech(style: str, layers: int) -> None:
+    prefix = "Data:Audio/X-Wav;rate=8000;channels=1;Base64,"
+    value = prefix + _SECOND[:80]
+    other = prefix + base64.b64encode(wav_bytes(frames=4)).decode()
+    echoes = _echoes()
+    assert echoes.is_entry(value, transcript=False)
+    assert not echoes.is_entry(other, transcript=False)
+    assert not echoes.is_entry(value + " then speech.", transcript=True)
+    pair = f"{_token(_HIDDEN, style)}: {_token(value, style)}"
+    keep = f'"Sam": {_token(other, style)}'
+    text = _nest(f'Before {{"id": 7, {pair}, {keep}}} then speech.', layers)
+    expected = _nest(f'Before {{"id": 7, [REDACTED], {keep}}} then speech.', layers)
+    assert echoes.clean_text(text) == expected
+
+
+@pytest.mark.parametrize("layers", [0, 1, 2])
+def test_cut_in_escaped_audio_data_leaves_no_digits(layers: int) -> None:
+    start = _nest(f'{{"Sam": "data:audio/wav;base64,{_SECOND[:80]}', layers)
+    escape = _nest(_units(_SECOND[80], "upper"), layers)
+    for size in range(len(escape) + 1):
+        assert _echoes().clean_text(start + escape[:size]) == "[REDACTED]"
+
+
+@pytest.mark.parametrize("layers", [0, 1, 2])
 @pytest.mark.parametrize("marker", _MARKERS)
 @pytest.mark.parametrize("style", ["slash", "lower"])
 def test_every_cut_in_a_second_pair_is_private(style: str, marker: str, layers: int) -> None:
