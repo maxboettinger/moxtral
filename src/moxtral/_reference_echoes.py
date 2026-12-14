@@ -15,7 +15,8 @@ _LAYERS = range(3)  # How often the text around a map may have been serialized.
 _ESCAPE = r"(?:\\u005[cC]|\\){1,7}+"
 _HEX = "[0-9a-fA-F]"
 _BLANK = rf"(?:[^\S\r\n]|{_ESCAPE}(?:[tf]|u00(?:09|0[bBcC]|20)))"
-_SPACE = rf"(?:{_BLANK}|[\r\n]|{_ESCAPE}(?:[rn]|u000[aAdD]))*+"
+_WHITE = rf"(?:{_BLANK}|[\r\n]|{_ESCAPE}(?:[rn]|u000[aAdD]))"
+_SPACE = rf"{_WHITE}*+"
 _QUOTE = rf'(?:(?:{_ESCAPE})?"|{_ESCAPE}u0022)'
 _GAP = re.compile(_SPACE)
 
@@ -52,14 +53,19 @@ _URL_SAFE = str.maketrans("-_", "+/")
 _HEADER = 16  # RIFF, size and WAVE
 # RIFF alone identifies a reference in a known pair.
 _EVIDENCE = 4
+# Up to eight marks around a cut note, each with any whitespace after it. A line may wrap
+# between the words of a note, but a comma or a quote does not join them: [12,"bytes"].
+_MARKS = rf"{_SPACE}(?:[^\w\s]{_SPACE}){{0,8}}"
 _NOTE = (
-    r"[^\w\r\n]{0,8}(?:truncated|snip(?:ped)?|omitted|elided"
-    rf"|\d+{_BLANK}{{1,2}}(?:more{_BLANK}{{1,2}})?(?:chars?|characters|bytes))\b"
+    rf"{_MARKS}(?:truncated|snip(?:ped)?|omitted|elided"
+    rf"|\d+{_WHITE}++(?:more{_WHITE}++)?(?:chars?|characters|bytes))\b"
 )
 _DOTS = rf"\.{{2,}}|…|{_ESCAPE}u2026"
-_ELISION = re.compile(rf"{_SPACE}(?:{_DOTS}|{_NOTE}[^\w\r\n]{{0,8}}){_SPACE}")
+_ELISION = re.compile(
+    rf"{_SPACE}(?:(?:[\[(<]{_SPACE})?(?:{_DOTS})(?:{_SPACE}[\])>])?|{_NOTE}{_MARKS}){_SPACE}"
+)
 # A marker such as [...] or [truncated] that stands in for a whole value, matched decoded.
-_MARKER = re.compile(rf"\[{_SPACE}(?:{_DOTS}|{_NOTE}[^\w\r\n\]]{{0,8}}){_SPACE}\]")
+_MARKER = re.compile(rf"\[{_SPACE}(?:{_DOTS}|{_NOTE}(?:[^\w\s\]]{_SPACE}){{0,8}}){_SPACE}\]")
 # What may stand between a cut value and its closing quote.
 _TAIL = re.compile(rf"\W*|{_NOTE}.*", re.DOTALL)
 _TAIL_LIMIT = 64
@@ -101,11 +107,20 @@ def _char(text: str, pos: int, depth: int) -> tuple[str, int]:
     return chr(int(digits, 16)), end
 
 
-def _decode(text: str, pos: int, depth: int, limit: int) -> tuple[str, list[int]]:
-    """Decode a string's content, with the raw offset before each character and at the end."""
+def _decode(
+    text: str, pos: int, depth: int, limit: int, *, squeeze: bool = False
+) -> tuple[str, list[int]]:
+    """Decode a string's content, with the raw offset before each character and at the end.
+
+    With `squeeze`, whitespace in any spelling, also a raw line break that wrapped an escaped
+    string, decodes to one blank per run. So padding does not count toward the limit.
+    """
     content, offsets = "", [pos]
     while len(content) < limit:
-        char, pos = _char(text, pos, depth)
+        char, end = _char(text, pos, depth)
+        if squeeze and (not char or char.isspace()) and (gap := _skip_space(text, pos)) > pos:
+            char, end = " ", max(gap, end)
+        pos = end
         if not char:
             break
         if content and _SURROGATES.fullmatch(content[-1] + char):
@@ -314,7 +329,7 @@ class ReferenceEchoes:
             # [truncated], [...] or [12 more bytes]. A quoted marker is still a JSON string.
             if quote == "[":
                 # An enclosing string may escape any character of the marker.
-                inner, offsets = _decode(text, value, depth, _TAIL_LIMIT)
+                inner, offsets = _decode(text, value, depth, _TAIL_LIMIT, squeeze=True)
                 first = inner[1:].lstrip(" \t\r\n")[:1]
                 if first in {'"', "{", "[", "]"} or not _ELISION.match(inner, 1):
                     return None

@@ -402,7 +402,15 @@ def test_default_encoder_spelling_of_successive_markers(layers: int) -> None:
 
 @pytest.mark.parametrize("layers", [0, 1, 2])
 @pytest.mark.parametrize(
-    "value", ['[12,"bytes"]', '[12, "bytes"]', '[12 ,"chars"]', '[[12,"more bytes"]]']
+    "value",
+    [
+        '[12,"bytes"]',
+        '[12, "bytes"]',
+        '[12 ,"chars"]',
+        '[[12,"more bytes"]]',
+        '[12,\n"bytes"]',
+        '[12\n,\t"more bytes"]',
+    ],
 )
 def test_numeric_arrays_after_a_cut_marker_survive(value: str, layers: int) -> None:
     echoes = ReferenceEchoes({"Alice": _FIRST, "Sam Lee": _SECOND})
@@ -474,3 +482,72 @@ def test_nested_object_after_a_pair_with_escaped_braces_survives() -> None:
     escaped = literal.replace("{", brace)
     assert echoes.clean_text(escaped) == echoes.clean_text(literal).replace("{", brace)
     assert r"\"Ann\": " + brace + r"\"other\": 42}" in echoes.clean_text(escaped)
+
+
+def _unicode_wraps(text: str) -> str:
+    """Spell escaped line breaks and tabs as Unicode escapes, at any nesting layer."""
+    for char, code in (("n", "000a"), ("r", "000D"), ("t", "0009")):
+        text = text.replace("\\" + char, "\\u" + code)
+    return text
+
+
+_WRAPPED = {
+    "unit": "[12 more\nbytes]",
+    "count": "[12\r\n    more\tbytes]",
+    "around": "[\n  12 more bytes\n]",
+    "dots": "[" + " " * 60 + "... ]",
+    "note": "[\n" + " " * 80 + "truncated\n]",
+    "lines": "[" + "\n " * 40 + "…" + "\n" * 40 + "]",
+}
+
+
+@pytest.mark.parametrize(("layers", "wrap"), [(0, "j"), (1, "j"), (2, "j"), (1, "u"), (2, "u")])
+@pytest.mark.parametrize("marker", _WRAPPED.values(), ids=_WRAPPED.keys())
+def test_wrapped_markers_in_a_map(marker: str, layers: int, wrap: str) -> None:
+    echoes = ReferenceEchoes(dict.fromkeys(["Alias", "Sam", "Ann"], _FIRST))
+    head = json.dumps({"Alias": _FIRST})[:-1] + ', "Sam": '
+    text = _nest(f'{head}{marker}, "Ann": […]}}', layers)
+    expected = _nest(f"[REDACTED] {marker}, [REDACTED] […]}}", layers)
+    if wrap == "u":
+        text, expected = _unicode_wraps(text), _unicode_wraps(expected)
+    decoded = text
+    for _ in range(layers):
+        decoded = json.loads(f'"{decoded}"')
+    assert decoded == f'{head}{marker}, "Ann": […]}}'
+    assert echoes.clean_text(text) == expected
+
+
+_SUFFIX_NOTES = {
+    "lf": "[12 more\nbytes]",
+    "crlf": "(12\r\n  more bytes)",
+    "tabs": " 12\tmore\n\tbytes ",
+    "esc": r"[12 more\nbytes]",
+    "uni": r"[12\u000Amore\u0009bytes]",
+    "nest": r"[12 more\\u000abytes]",
+    "dots": "[" + " " * 60 + "... ]",
+    "dotlines": "[\n...\n]",
+}
+
+
+@pytest.mark.parametrize("marker", _SUFFIX_NOTES.values(), ids=_SUFFIX_NOTES.keys())
+def test_wrapped_note_before_a_suffix(marker: str) -> None:
+    probe = ReferenceEchoes(dict.fromkeys(["Alias", "Sam", "Ann"], _FIRST))
+    assert probe.clean_text(_FIRST[:76] + marker + _FIRST[-32:]) == "[REDACTED]"
+    echoes = ReferenceEchoes({"Sam": _RAMP})
+    text = _RAMP[:76] + marker + _RAMP[-32:]
+    assert echoes.clean_text(text + " then.") == "[REDACTED] then."
+    assert echoes.clean_text(json.dumps({"Sam": text, "id": 7})) == '[REDACTED], "id": 7}'
+    speech = _RAMP[:76] + "\n12 more\npeople called."
+    assert echoes.clean_text(speech) == "[REDACTED]\n12 more\npeople called."
+
+
+def test_padded_markers_stay_linear() -> None:
+    echoes = ReferenceEchoes({"Alice": _FIRST, "Sam": _SECOND})
+    pad = " \n" * 50_000
+    marker = f"[{pad}...{pad}]"
+    text = f'{{"Alice": "{_FIRST[:76]}", ' + ", ".join([f'"Sam": {marker}'] * 10) + "}"
+    expected = "[REDACTED] " + ", [REDACTED] ".join([marker] * 10) + "}"
+    assert echoes.clean_text(text) == expected
+    head = f'{{"Alice": "{_FIRST[:76]}", '
+    for rest in ('"Sam": [' + pad, f'"Sam": [{pad}"x"]', f"{_FIRST[:76]}[{pad}" * 10):
+        assert _FIRST[:76] not in echoes.clean_text(head + rest)
