@@ -307,7 +307,8 @@ class ReferenceEchoes:
         value = _skip_space(text, colon.end())
         quote, start = _char(text, value, depth)
         if quote != '"':
-            if not cut or _NON_STRING.match(text, value):
+            # Match the decoded value, as an enclosing string may escape any of its characters.
+            if not cut or (quote and _NON_STRING.match(quote + _decode(text, start, depth, 4)[0])):
                 return None
             # An array belongs to another field unless it is a cut marker such as
             # [truncated], [...] or [12 more bytes]. A quoted marker is still a JSON string.

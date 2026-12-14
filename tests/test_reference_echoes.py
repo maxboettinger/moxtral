@@ -443,3 +443,34 @@ def test_escaped_map_braces(chars: str, layers: int, at: int) -> None:
             decoded = json.loads(f'"{decoded}"')
         assert decoded == text
         assert echoes.clean_text(escaped) == _escape_at(expected, layers, at, chars)
+
+
+@pytest.mark.parametrize(("layers", "at"), [(1, 1), (2, 1), (2, 2)])
+@pytest.mark.parametrize("value", ['{"other": 42}', "{}", "42", "-3.1e2", "true", "false", "null"])
+def test_escaped_non_string_value_of_a_known_name_survives(
+    value: str, layers: int, at: int
+) -> None:
+    echoes = ReferenceEchoes({"Alice": _FIRST, "Ann": _SECOND})
+    field = f', "Ann": {value}}}'
+    text = f'{{"Alice": "{_FIRST[:76]}"{field}'
+    for layer in range(1, layers + 1):
+        text, field = _nest(text, 1), _nest(field, 1)
+        if layer == at:
+            # Escape only the first character of the value.
+            i = field.index(": ") + 2
+            escaped = field[:i] + _units(field[i], "lower") + field[i + 1 :]
+            text, field = text[: -len(field)] + escaped, escaped
+    decoded = text
+    for _ in range(layers):
+        decoded = json.loads(f'"{decoded}"')
+    assert decoded == f'{{"Alice": "{_FIRST[:76]}", "Ann": {value}}}'
+    assert echoes.clean_text(text) == "[REDACTED]" + field
+
+
+def test_nested_object_after_a_pair_with_escaped_braces_survives() -> None:
+    echoes = ReferenceEchoes({"Alias": _FIRST, "Ann": _FIRST})
+    literal = json.dumps(json.dumps({"Alias": _FIRST, "Ann": {"other": 42}}))
+    brace = _units("{", "lower")
+    escaped = literal.replace("{", brace)
+    assert echoes.clean_text(escaped) == echoes.clean_text(literal).replace("{", brace)
+    assert r"\"Ann\": " + brace + r"\"other\": 42}" in echoes.clean_text(escaped)
