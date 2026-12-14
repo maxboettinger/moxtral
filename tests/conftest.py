@@ -30,6 +30,54 @@ OCR_RESPONSE: JSONMapping = {
         }
     ],
 }
+# A real response to a synthetic invoice (mistral-ocr-latest, 14 December 2026), with the
+# Markdown shortened and the third image, the scores and the blocks left out.
+ANNOTATED_OCR_RESPONSE: JSONMapping = {
+    "pages": [
+        {
+            "index": 0,
+            "markdown": (
+                "# Invoice SAMPLE-1042\n\nTotal: 59.90 EUR\n\n"
+                "![img-0.jpeg](img-0.jpeg)\n\nQ1\n\n![img-1.jpeg](img-1.jpeg)\n\nQ2"
+            ),
+            "images": [
+                {
+                    "id": "img-0.jpeg",
+                    "top_left_x": 128,
+                    "top_left_y": 537,
+                    "bottom_right_x": 204,
+                    "bottom_right_y": 627,
+                    "image_base64": None,
+                    "image_annotation": (
+                        '{"image_type": "solid color image", "summary": "The image is a '
+                        "completely solid dark blue (navy) rectangle with no discernible "
+                        'objects, text, patterns, or features."}'
+                    ),
+                },
+                {
+                    "id": "img-1.jpeg",
+                    "top_left_x": 245,
+                    "top_left_y": 465,
+                    "bottom_right_x": 320,
+                    "bottom_right_y": 627,
+                    "image_base64": None,
+                    "image_annotation": (
+                        '{"image_type": "solid color", "summary": "A plain teal/turquoise '
+                        'solid color image with no discernible objects, text, or features."}'
+                    ),
+                },
+            ],
+            "header": None,
+            "footer": None,
+            "dimensions": {"dpi": 87, "height": 1018, "width": 719},
+        }
+    ],
+    "model": "mistral-ocr-latest",
+    "document_annotation": (
+        '{"invoice_number": "SAMPLE-1042", "total": 59.90, "currency": "EUR", "due_date": null}'
+    ),
+    "usage_info": {"pages_processed": 1, "doc_size_bytes": 9480},
+}
 TRANSCRIPTION_RESPONSE: JSONMapping = {
     "model": "voxtral-mini-latest",
     "text": "Hello from audio.",

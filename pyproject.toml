@@ -1,6 +1,6 @@
 [project]
 name = "moxtral"
-version = "0.6.0"
+version = "0.7.0"
 description = "A modern CLI for Mistral OCR and Voxtral audio transcription (independent project, not affiliated with Mistral AI)"
 readme = "README.md"
 license = "MIT"
@@ -22,7 +22,7 @@ classifiers = [
 dependencies = [
     "click>=8.4.2,<9",
     "httpx>=0.28.1,<1",
-    "mistralai>=2.5.1,<3",
+    "mistralai>=2.9.0,<3",
     "tomli-w>=1.2.0,<2",
 ]
 

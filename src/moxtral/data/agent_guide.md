@@ -62,12 +62,18 @@ every named file stay redacted). `--version` goes before it.
 
 `ocr` options: `--pages 0,2-4` (zero-based), `--table-format inline|markdown|html`,
 `--include-images`, `--image-limit N` and `--image-min-size N` (require
-`--include-images`), `--include-blocks`, `--confidence none|page|word`,
-`--extract-header`, `--extract-footer`, `--model` (default `mistral-ocr-latest`).
+`--include-images` or `--image-schema`), `--include-blocks`,
+`--confidence none|page|word|block`, `--extract-header`, `--extract-footer`,
+`--model` (default `mistral-ocr-latest`), `--document-schema FILE`,
+`--image-schema FILE`, `--document-prompt TEXT` (requires `--document-schema`).
 
 `transcribe` options: `--diarize`, `--timestamps segment|word` (repeatable),
 `--language CODE`, `--temperature FLOAT`, `--context-bias TEXT` (repeatable),
-`--model` (default `voxtral-mini-transcribe-3`).
+`--context-bias-file FILE` (one entry per line), `--model` (default `voxtral-mini-transcribe-3`).
+Context bias entries can be terms or sentences. Voxtral 3 has no entry limit, but
+the entries share the model's context window with the audio, and an oversized
+request fails with HTTP 400. Voxtral 2 takes at most 100, flags and file together.
+The entries are saved as given in the request metadata.
 Voxtral 3 models (default) allow `--language` with `--timestamps segment`, reject
 `--timestamps word`, and turn on `segment` when `--diarize` is set. Voxtral 2
 models (`voxtral-mini-latest`, `voxtral-mini-2602`) reject `--language` with
@@ -76,6 +82,35 @@ models (`voxtral-mini-latest`, `voxtral-mini-2602`) reject `--language` with
 Shared options: `--json`, `--stdout`, `--quiet`, `--no-save`, `--dry-run`,
 `--output-dir DIR`, `--format md|json|both` (saved files), `--timeout SECONDS`,
 `--retries N` (default 3; 0 disables), `--force`, `--dedupe-window DAYS`.
+
+## Structured extraction and block scores
+
+    moxtral ocr --json --quiet --document-schema invoice.schema.json invoice.pdf
+    moxtral ocr --json --quiet --image-schema chart.schema.json --image-min-size 200 report.pdf
+
+A schema file holds a bare JSON Schema with `"type": "object"` at the top level.
+moxtral adds the API wrapper in strict mode. `--document-schema` extracts fields
+from the document, and `--document-prompt` adds instructions for that. It reads
+the Markdown and only the first eight extracted images. `--image-schema`
+describes each extracted image. It works without `--include-images`, and
+`--image-min-size` and `--image-limit` choose the images.
+
+The results are JSON strings or `null`, so parse them with `fromjson`:
+
+- `envelope.response.document_annotation`
+- `envelope.response.pages[].images[].image_annotation`
+
+Markdown output shows them as fenced blocks. A missing or invalid
+annotation writes a warning to stderr (not with `--quiet`). The source still
+counts as `ok` and, unless `--no-save`, is indexed, so use `--force` to request it
+again. The request metadata holds only SHA-256 digests of the schemas and the
+prompt. With `--debug`, the API's reason for a rejected schema can quote the
+schema. The extracted values are saved like any other result.
+
+`--confidence block` needs OCR 4.1 and turns on `--include-blocks`. Each
+`envelope.response.pages[].blocks[].confidence_scores` has
+`average_content_confidence_score`, `minimum_content_confidence_score` (`null`
+for a block without text) and `block_type_confidence_score`.
 
 ## --json NDJSON contract (stable, schema_version 2)
 
@@ -155,6 +190,15 @@ Error codes: `input_error`, `config_error`, `api_error`, `persistence_error`,
     moxtral transcribe --json --quiet a.mp3 | jq -r 'select(.status=="ok") | .envelope.response.text'
     moxtral ocr --json --quiet doc.pdf | jq -r 'select(.status=="ok") | .envelope.response.pages[].markdown'
 
+    # Extracted document fields
+    moxtral ocr --json --quiet --document-schema invoice.schema.json invoice.pdf | jq -c 'select(.status=="ok") | .envelope.response.document_annotation // empty | fromjson'
+
+    # Image annotations
+    moxtral ocr --json --quiet --image-schema chart.schema.json report.pdf | jq -c 'select(.status=="ok") | .envelope.response.pages[].images[] | .image_annotation // empty | fromjson'
+
+    # Blocks with a low content score (blocks without text are left out)
+    moxtral ocr --json --quiet --confidence block scan.pdf | jq -c 'select(.status=="ok") | .envelope.response.pages[].blocks[]? | select((.confidence_scores.minimum_content_confidence_score // 1) < 0.9) | {content, confidence_scores}'
+
     # Collect failures with codes
     ... | jq -c 'select(.status=="error") | {source, code: .error.code}'
 
@@ -171,7 +215,9 @@ model update) and `--dedupe-window DAYS` to shrink or widen the recency
 window.
 
 OCR bills per page: restrict with `--pages`, and avoid `--include-images`,
-`--include-blocks`, `--confidence` unless needed. Validate a batch first
+`--include-blocks`, `--confidence` unless needed. Pages annotated with
+`--document-schema` or `--image-schema` cost more than ordinary ones
+(https://docs.mistral.ai/inference/pricing). Validate a batch first
 with `--dry-run --json` (no network, no key; also reports would-be
 duplicate skips).
 

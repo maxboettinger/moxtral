@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import cast
 
 import pytest
+from conftest import ANNOTATED_OCR_RESPONSE
 
 from moxtral.console import sanitize_terminal_text
 from moxtral.formatters import (
@@ -26,6 +27,7 @@ from moxtral.models import (
     ApiResult,
     InputSource,
     JSONMapping,
+    JSONValue,
     Operation,
     SourceKind,
 )
@@ -152,6 +154,175 @@ def test_ocr_markdown_preserves_raw_page_header_and_footer_newlines() -> None:
 
     assert expected_page in rendered
     assert rendered.index(header) < rendered.index(markdown) < rendered.index(footer)
+
+
+def test_ocr_markdown_shows_annotations_around_the_page_they_belong_to() -> None:
+    rendered = format_ocr_markdown(make_result(response=ANNOTATED_OCR_RESPONSE))
+
+    provenance, _, rest = rendered.partition("- Model: `mistral-ocr-latest`\n\n")
+    assert provenance.startswith("# OCR Result\n\n")
+    assert rest == (
+        "## Document annotation\n\n"
+        "```json\n"
+        "{\n"
+        '  "invoice_number": "SAMPLE-1042",\n'
+        '  "total": 59.90,\n'
+        '  "currency": "EUR",\n'
+        '  "due_date": null\n'
+        "}\n"
+        "```\n\n"
+        "<!-- Page 1 -->\n\n"
+        "# Invoice SAMPLE-1042\n\nTotal: 59.90 EUR\n\n"
+        "![img-0.jpeg](img-0.jpeg)\n\nQ1\n\n![img-1.jpeg](img-1.jpeg)\n\nQ2\n\n"
+        "### Image annotation: img-0.jpeg\n\n"
+        "```json\n"
+        "{\n"
+        '  "image_type": "solid color image",\n'
+        '  "summary": "The image is a completely solid dark blue (navy) rectangle with no '
+        'discernible objects, text, patterns, or features."\n'
+        "}\n"
+        "```\n\n"
+        "### Image annotation: img-1.jpeg\n\n"
+        "```json\n"
+        "{\n"
+        '  "image_type": "solid color",\n'
+        '  "summary": "A plain teal/turquoise solid color image with no discernible objects, '
+        'text, or features."\n'
+        "}\n"
+        "```\n"
+    )
+
+
+def test_image_annotations_follow_the_footer_of_their_own_page() -> None:
+    def page(index: int, *ids: str) -> JSONValue:
+        images: list[JSONValue] = [
+            {"id": image_id, "image_annotation": f'{{"n": "{image_id}"}}'} for image_id in ids
+        ]
+        return {"index": index, "markdown": f"body {index}", "footer": "end", "images": images}
+
+    rendered = format_ocr_markdown(
+        make_result(response={"pages": [page(0, "b", "a"), page(1, "c"), page(2)]})
+    )
+
+    marks = ("<!-- Page", "end", "### Image annotation:")
+    assert [line for line in rendered.splitlines() if line.startswith(marks)] == [
+        "<!-- Page 1 -->",
+        "end",
+        "### Image annotation: b",
+        "### Image annotation: a",
+        "<!-- Page 2 -->",
+        "end",
+        "### Image annotation: c",
+        "<!-- Page 3 -->",
+        "end",
+    ]
+
+
+def test_annotation_json_stays_readable_and_survives_terminal_sanitization() -> None:
+    annotation = '{"z":"Größe 中","a":"\\u001b[31m\\u009b\\u0000 ``` \\n"}'
+
+    rendered = format_ocr_markdown(make_result(response={"document_annotation": annotation}))
+
+    assert sanitize_terminal_text(rendered) == rendered
+    block = rendered.partition("```json\n")[2]
+    assert block.endswith("\n```\n")
+    assert '"z": "Größe 中"' in block
+    assert list(json.loads(block.removesuffix("```\n")).items()) == [
+        ("z", "Größe 中"),
+        ("a", "\x1b[31m\x9b\x00 ``` \n"),
+    ]
+
+
+@pytest.mark.parametrize("annotation", [None, "", " \n"])
+def test_annotations_without_content_leave_the_markdown_unchanged(annotation: JSONValue) -> None:
+    page: dict[str, JSONValue] = {"index": 0, "markdown": "body", "footer": "end"}
+    plain = format_ocr_markdown(make_result(response={"pages": [page]}))
+    images: list[JSONValue] = [
+        {"id": "img-0.jpeg", "image_annotation": annotation},
+        {"id": "img-1.jpeg"},
+    ]
+
+    rendered = format_ocr_markdown(
+        make_result(
+            response={"pages": [{**page, "images": images}], "document_annotation": annotation}
+        )
+    )
+
+    assert rendered == plain
+
+
+@pytest.mark.parametrize(
+    "annotation",
+    [
+        '{"total": 59.9',
+        '{"total": NaN}',
+        "[" * 100_000,
+        "plain words",
+    ],
+    ids=["cut-off", "nan", "nested", "words"],
+)
+def test_annotation_that_is_not_strict_json_is_fenced_as_plain_text(annotation: str) -> None:
+    rendered = format_ocr_markdown(make_result(response={"document_annotation": annotation}))
+
+    assert rendered.endswith(f"## Document annotation\n\n```\n{annotation}\n```\n")
+    rendered.encode("utf-8")
+
+
+def test_annotation_numbers_are_shown_exactly_as_the_api_wrote_them() -> None:
+    numbers = [
+        "59.90",
+        "9007199254740993.0",
+        "-0",
+        "-0.0",
+        "1E+2",
+        "1e400",
+        "0",
+        "7" * 5000,
+        "12345678901234567890",
+    ]
+    # Strings and keys that look like a number, a position or quoted JSON stay as they are.
+    texts = ["0", "1", "59.90", '\\"0\\": 1', "\\\\", "a 0 b"]
+    annotation = (
+        f'{{"0": [{", ".join(numbers)}], "dropped": 1, "dropped": 2.50, '
+        f'"texts": [{", ".join(chr(34) + text + chr(34) for text in texts)}], "last": 3.10}}'
+    )
+
+    rendered = format_ocr_markdown(make_result(response={"document_annotation": annotation}))
+
+    block = rendered.partition("```json\n")[2].removesuffix("\n```\n")
+    assert block.splitlines() == [
+        "{",
+        '  "0": [',
+        *(f"    {number}," for number in numbers[:-1]),
+        f"    {numbers[-1]}",
+        "  ],",
+        '  "dropped": 2.50,',
+        '  "texts": [',
+        *(f'    "{text}",' for text in texts[:-1]),
+        f'    "{texts[-1]}"',
+        "  ],",
+        '  "last": 3.10',
+        "}",
+    ]
+
+
+def test_half_a_surrogate_pair_in_an_annotation_stays_escaped() -> None:
+    annotation = '{"name": "\\ud800 \\ud83d\\ude00"}'
+
+    rendered = format_ocr_markdown(make_result(response={"document_annotation": annotation}))
+
+    assert rendered.endswith('```json\n{\n  "name": "\\ud800 \N{GRINNING FACE}"\n}\n```\n')
+    rendered.encode("utf-8")
+
+
+def test_plain_fence_is_longer_than_any_backtick_run_after_sanitization() -> None:
+    annotation = "```\nescape\n``\x1b[31m``\x00`"
+
+    rendered = format_ocr_markdown(make_result(response={"document_annotation": annotation}))
+
+    assert sanitize_terminal_text(rendered).endswith(
+        "## Document annotation\n\n``````\n```\nescape\n`````\n``````\n"
+    )
 
 
 def test_transcription_markdown_uses_plain_text_without_segments() -> None:

@@ -244,6 +244,8 @@ class BatchPlan(Generic[RequestT]):
     create_service: Callable[[str], BatchService[RequestT]]
     create_store: Callable[[], ResultStore]
     format_markdown: Callable[[ApiResult], str]
+    result_warning: Callable[[RequestT, ApiResult], str | None] | None = None
+    """Return what is missing from a paid result that is still worth keeping, if anything."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -669,6 +671,13 @@ class _BatchRun(Generic[RequestT]):
                             secrets,
                         )
                     )
+
+        if self._plan.result_warning is not None and not self._options.quiet:
+            warning = self._plan.result_warning(request, result)
+            if warning is not None:
+                self._context.consoles.write_stderr(
+                    safe_terminal_text(f"Warning: {source_value}: {warning}\n", secrets)
+                )
 
         self._report_saved(saved, secrets)
         payloads: list[str] = []

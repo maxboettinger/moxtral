@@ -1,3 +1,5 @@
+import hashlib
+import json
 from dataclasses import FrozenInstanceError
 from datetime import UTC, datetime
 from pathlib import Path
@@ -5,6 +7,7 @@ from typing import cast
 
 import pytest
 
+from moxtral.dedupe import request_fingerprint
 from moxtral.errors import InputError
 from moxtral.models import (
     DEFAULT_TRANSCRIPTION_MODEL,
@@ -20,6 +23,7 @@ from moxtral.models import (
     TableFormat,
     TimestampGranularity,
     TranscriptionRequest,
+    compact_schema,
     model_family,
     ocr_request_factory,
     ocr_request_metadata,
@@ -192,6 +196,28 @@ def test_ocr_choice_values_are_checked_at_runtime(
             )
 
 
+def test_block_confidence_turns_blocks_on(source: InputSource) -> None:
+    implied = ocr_request_factory(model="ocr", confidence="block")(source)
+    explicit = ocr_request_factory(model="ocr", confidence="block", include_blocks=True)(source)
+
+    assert implied.confidence == "block"
+    assert implied.include_blocks is True
+    assert implied == explicit
+    assert request_fingerprint(ocr_request_metadata(implied)) == request_fingerprint(
+        ocr_request_metadata(explicit)
+    )
+
+
+@pytest.mark.parametrize("confidence", [None, "page", "word"])
+def test_other_confidence_values_leave_blocks_off(
+    source: InputSource,
+    confidence: Confidence | None,
+) -> None:
+    request = ocr_request_factory(model="ocr", confidence=confidence)(source)
+
+    assert request.include_blocks is False
+
+
 @pytest.mark.parametrize(
     ("name", "value"),
     [("image_limit", -1), ("image_min_size", -1)],
@@ -219,7 +245,7 @@ def test_image_controls_must_be_nonnegative(
 def test_image_controls_require_including_images(
     name: str,
 ) -> None:
-    with pytest.raises(InputError, match="--include-images"):
+    with pytest.raises(InputError, match="require --include-images or --image-schema"):
         if name == "image_limit":
             ocr_request_factory(model="ocr", image_limit=1)
         else:
@@ -416,21 +442,38 @@ def test_temperature_has_no_undocumented_range(source: InputSource) -> None:
     assert request.temperature == -100.5
 
 
-def test_context_bias_accepts_at_most_100_values(source: InputSource) -> None:
+@pytest.mark.parametrize(
+    "model",
+    ["voxtral-mini-latest", "voxtral-mini-2602", "voxtral-mini-transcribe-26-02"],
+)
+def test_voxtral_2_context_bias_accepts_at_most_100_values(source: InputSource, model: str) -> None:
     accepted = tuple(f"value-{index}" for index in range(100))
     assert (
         transcription_request_factory(
-            model="audio",
+            model=model,
             context_bias=accepted,
         )(source).context_bias
         == accepted
     )
 
-    with pytest.raises(InputError, match="--context-bias"):
+    with pytest.raises(InputError, match=r"--context-bias.*100.*Voxtral 2"):
         transcription_request_factory(
-            model="audio",
+            model=model,
             context_bias=(*accepted, "one-too-many"),
         )
+
+
+@pytest.mark.parametrize(
+    "model", ["voxtral-mini-transcribe-3", "voxtral-small-transcribe-3", "custom-voxtral"]
+)
+def test_other_models_accept_101_context_bias_values(source: InputSource, model: str) -> None:
+    entries = tuple(f"value-{index}" for index in range(101))
+
+    request = transcription_request_factory(model=model, context_bias=entries)(source)
+
+    assert request.context_bias == entries
+    with pytest.raises(InputError, match=r"--context-bias.*must not be blank"):
+        transcription_request_factory(model=model, context_bias=(*entries, " "))
 
 
 def test_context_bias_rejects_blank_values() -> None:
@@ -547,3 +590,142 @@ def test_request_metadata_includes_retries(source: InputSource) -> None:
 
     assert ocr_request_metadata(ocr)["retries"] == 0
     assert transcription_request_metadata(transcription)["retries"] == 5
+
+
+_SCHEMA = '{"type": "object", "properties": {"b": {"type": "string"}, "a": {"type": "number"}}}'
+
+
+def test_compact_schema_removes_whitespace_and_keeps_key_order_and_text() -> None:
+    text = '{\n  "type": "object",\n  "z": 1,\n  "a": [null, 1.5, "Größe"]\n}\n'
+
+    assert compact_schema("--document-schema", text) == (
+        '{"type":"object","z":1,"a":[null,1.5,"Größe"]}'
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ('{"type": "object",\n  "private-text" 1}', r"not valid JSON \(line 2, column 18\)"),
+        ("", r"not valid JSON \(line 1, column 1\)"),
+        ('{"type": "object", "maximum": NaN}', "NaN"),
+        ('{"type": "object", "maximum": -Infinity}', "Infinity"),
+        ('{"type": "object", "maximum": 1e400}', "strict JSON does not allow"),
+        pytest.param(
+            '{"type": "object", "maximum": ' + "9" * 5000 + "}",
+            "strict JSON does not allow",
+            id="huge-integer",
+        ),
+        ('{"type": "object", "title": "\\ud800"}', "strict JSON does not allow"),
+        # pytest puts the id into an environment variable. Windows allows 32,767 characters there.
+        pytest.param(
+            '{"type": "object", "a": ' + "[" * 100_000 + "]" * 100_000 + "}",
+            "nested too deeply",
+            id="deep-nesting",
+        ),
+        ('[{"type": "object"}]', '"type": "object" at the top level'),
+        ('"private-text"', '"type": "object" at the top level'),
+        ('{"invoice": "private-text"}', '"type": "object" at the top level'),
+        ('{"type": ["object", "null"]}', '"type": "object" at the top level'),
+        ('{"type": "json_schema"}', "bare JSON Schema"),
+        ('{"type": "text", "json_schema": null}', "bare JSON Schema"),
+        ('{"json_schema": {"name": "private-text", "schema": {}}}', "bare JSON Schema"),
+    ],
+)
+def test_compact_schema_names_the_option_and_never_the_content(text: str, message: str) -> None:
+    with pytest.raises(InputError, match=message) as raised:
+        compact_schema("--image-schema", text)
+
+    assert str(raised.value).startswith("--image-schema ")
+    assert "private-text" not in str(raised.value)
+
+
+def test_compact_schema_accepts_an_object_schema_with_a_json_schema_key() -> None:
+    schema = '{"type":"object","json_schema":{"name":"x"}}'
+
+    assert compact_schema("--document-schema", schema) == schema
+
+
+def test_document_prompt_is_kept_as_given_and_needs_a_schema(source: InputSource) -> None:
+    prompt = "  Amounts are in EUR.\n"
+
+    request = ocr_request_factory(model="ocr", document_schema=_SCHEMA, document_prompt=prompt)(
+        source
+    )
+
+    assert request.document_prompt == prompt
+    with pytest.raises(InputError, match="--document-prompt requires --document-schema"):
+        ocr_request_factory(model="ocr", document_prompt=prompt)
+    with pytest.raises(InputError, match="--document-prompt requires --document-schema"):
+        ocr_request_factory(model="ocr", document_prompt=prompt, image_schema=_SCHEMA)
+
+
+@pytest.mark.parametrize(
+    ("prompt", "message"), [("", "blank"), (" \n", "blank"), ("caf\udce9", "valid Unicode")]
+)
+def test_unusable_document_prompt_is_rejected(prompt: str, message: str) -> None:
+    with pytest.raises(InputError, match=f"--document-prompt must .*{message}"):
+        ocr_request_factory(model="ocr", document_schema=_SCHEMA, document_prompt=prompt)
+
+
+def test_image_schema_allows_image_controls_without_image_data(source: InputSource) -> None:
+    request = ocr_request_factory(
+        model="ocr", image_schema=_SCHEMA, image_limit=2, image_min_size=200
+    )(source)
+
+    assert request.include_images is False
+    assert (request.image_limit, request.image_min_size) == (2, 200)
+    with pytest.raises(InputError, match="require --include-images or --image-schema"):
+        ocr_request_factory(model="ocr", document_schema=_SCHEMA, image_limit=2)
+
+
+def test_annotation_metadata_holds_digests_only_for_the_options_in_use(
+    source: InputSource,
+) -> None:
+    def metadata(**options: str) -> dict[str, object]:
+        return dict(ocr_request_metadata(ocr_request_factory(model="ocr", **options)(source)))  # ty: ignore[invalid-argument-type]
+
+    def digest(text: str) -> str:
+        return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+    plain = metadata()
+    schema = digest(json.dumps(json.loads(_SCHEMA), separators=(",", ":")))
+
+    assert "document_annotation" not in plain
+    assert "image_annotation" not in plain
+    assert metadata(document_schema=_SCHEMA) == {
+        **plain,
+        "document_annotation": {"schema_sha256": schema, "prompt_sha256": None},
+    }
+    assert metadata(document_schema=_SCHEMA, document_prompt="Größe ") == {
+        **plain,
+        "document_annotation": {"schema_sha256": schema, "prompt_sha256": digest("Größe ")},
+    }
+    assert metadata(image_schema=_SCHEMA) == {
+        **plain,
+        "image_annotation": {"schema_sha256": schema},
+    }
+
+
+def test_fingerprint_follows_schemas_prompt_and_key_order_but_not_whitespace(
+    source: InputSource,
+) -> None:
+    def fingerprint(**options: str) -> str:
+        request = ocr_request_factory(model="ocr", **options)(source)  # ty: ignore[invalid-argument-type]
+        return request_fingerprint(ocr_request_metadata(request))
+
+    reordered = json.dumps(dict(reversed(list(json.loads(_SCHEMA).items()))))
+    distinct = [
+        fingerprint(),
+        fingerprint(document_schema=_SCHEMA),
+        fingerprint(document_schema=reordered),
+        fingerprint(document_schema=_SCHEMA, document_prompt="one"),
+        fingerprint(document_schema=_SCHEMA, document_prompt="two"),
+        fingerprint(image_schema=_SCHEMA),
+        fingerprint(image_schema=reordered),
+        fingerprint(document_schema=_SCHEMA, image_schema=_SCHEMA),
+    ]
+
+    assert len(set(distinct)) == len(distinct)
+    assert fingerprint(document_schema=json.dumps(json.loads(_SCHEMA), indent=4)) == distinct[1]
+    assert fingerprint(image_schema=json.dumps(json.loads(_SCHEMA), indent=4)) == distinct[5]

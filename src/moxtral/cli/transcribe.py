@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, cast
 
 import click
 
+from moxtral.cli.common import read_option_file
 from moxtral.cli.options import global_options
 from moxtral.cli.runner import (
     BatchPlan,
@@ -13,6 +14,7 @@ from moxtral.cli.runner import (
     run_batch,
     validate_options,
 )
+from moxtral.errors import InputError
 from moxtral.formatters import format_transcription_markdown
 from moxtral.models import (
     DEFAULT_TRANSCRIPTION_MODEL,
@@ -43,6 +45,15 @@ def create_gateway(api_key: str) -> TranscriptionGateway:
 
 def create_result_store() -> ResultStore:
     return ResultStore()
+
+
+def _read_context_bias_entries(path: Path) -> tuple[str, ...]:
+    text = read_option_file("--context-bias-file", path)
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    entries = tuple(entry for line in lines if (entry := line.strip()))
+    if not entries:
+        raise InputError("--context-bias-file requires at least one entry.")
+    return entries
 
 
 @click.command(
@@ -81,7 +92,13 @@ def create_result_store() -> ResultStore:
 @click.option(
     "--context-bias",
     multiple=True,
-    help="Bias transcription toward this text (repeatable, maximum 100).",
+    help="Bias transcription toward terms or sentences (repeatable). Voxtral 2 takes at most 100.",
+)
+@click.option(
+    "--context-bias-file",
+    type=click.Path(path_type=Path, readable=False),
+    metavar="FILE",
+    help="Read extra context entries from a UTF-8 file, one entry per line.",
 )
 @click.option(
     "--timestamps",
@@ -105,6 +122,7 @@ def transcribe(
     temperature: float | None,
     diarize: bool,
     context_bias: tuple[str, ...],
+    context_bias_file: Path | None,
     timestamps: tuple[str, ...],
     output_dir: Path | None,
     output_format: str,
@@ -120,6 +138,8 @@ def transcribe(
 ) -> None:
     """Transcribe local audio files or HTTP(S) URLs into text."""
     selected_timestamps = cast("tuple[TimestampGranularity, ...]", timestamps)
+    if context_bias_file is not None:
+        context_bias += validate_options(_read_context_bias_entries, context_bias_file)
 
     with_source = validate_options(
         transcription_request_factory,

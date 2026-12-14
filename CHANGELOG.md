@@ -6,6 +6,30 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-14
+
+### Changed
+
+- Remove the 100-entry limit of `--context-bias` on Voxtral 3 and unknown models.
+  Voxtral 2 keeps it, including the alias `voxtral-mini-transcribe-26-02`.
+- `--image-limit` and `--image-min-size` also work with `--image-schema`, without
+  `--include-images`.
+- Require `mistralai>=2.9.0`.
+
+### Added
+
+- Extract structured fields with `--document-schema`, guide the extraction with
+  `--document-prompt`, and describe extracted images with `--image-schema`.
+- Add `--confidence block` for scores on each layout block. It needs OCR 4.1 and
+  turns on `--include-blocks`.
+- Add `--context-bias-file` to read context entries from a file, one per line.
+
+### Fixed
+
+- Installs with Mistral SDK 2.7.2 or later received layout blocks without
+  `--include-blocks`, because the SDK default changed. moxtral now always sends
+  the option.
+
 ## [0.6.0] - 2026-12-14
 
 ### Changed

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import re
 from collections.abc import Callable, Mapping
@@ -7,12 +9,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import Literal, TypeAlias
+from typing import Literal, TypeAlias, cast
 
 from moxtral.errors import InputError
 
 TableFormat: TypeAlias = Literal["markdown", "html"]
-Confidence: TypeAlias = Literal["page", "word"]
+Confidence: TypeAlias = Literal["page", "word", "block"]
 TimestampGranularity: TypeAlias = Literal["segment", "word"]
 JSONScalar: TypeAlias = bool | int | float | str | None
 JSONValue: TypeAlias = JSONScalar | list["JSONValue"] | dict[str, "JSONValue"]
@@ -20,7 +22,7 @@ JSONMapping: TypeAlias = Mapping[str, JSONValue]
 
 _PAGE_TOKEN = re.compile(r"[0-9]+(?:-[0-9]+)?")
 _TABLE_FORMATS: tuple[TableFormat, ...] = ("markdown", "html")
-_CONFIDENCE_VALUES: tuple[Confidence, ...] = ("page", "word")
+_CONFIDENCE_VALUES: tuple[Confidence, ...] = ("page", "word", "block")
 _TIMESTAMP_VALUES: tuple[TimestampGranularity, ...] = ("segment", "word")
 
 DEFAULT_RETRIES = 3
@@ -32,6 +34,7 @@ ModelFamily: TypeAlias = Literal["v2", "v3", "unknown"]
 _V2_PREFIXES = (
     "voxtral-mini-latest",
     "voxtral-mini-2602",
+    "voxtral-mini-transcribe-26-02",
     "voxtral-mini-2507",
     "voxtral-mini-transcribe-2507",
     "voxtral-small-latest",
@@ -102,6 +105,9 @@ class OcrRequest:
     image_min_size: int | None = None
     include_blocks: bool = False
     confidence: Confidence | None = None
+    document_schema: str | None = None
+    document_prompt: str | None = None
+    image_schema: str | None = None
     retries: int = DEFAULT_RETRIES
     timeout_ms: int = 300_000
 
@@ -142,9 +148,17 @@ class SavedResult:
     json: Path | None = None
 
 
+def _sha256(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
 def ocr_request_metadata(request: OcrRequest) -> dict[str, JSONValue]:
-    """Build the JSON-safe request metadata echoed into result envelopes."""
-    return {
+    """Build the JSON-safe request metadata echoed into result envelopes.
+
+    Schemas and the prompt appear only as digests, and only when they are used, so
+    that requests without them keep their fingerprint.
+    """
+    metadata: dict[str, JSONValue] = {
         "model": request.model,
         "pages": request.pages,
         "table_format": request.table_format,
@@ -158,6 +172,15 @@ def ocr_request_metadata(request: OcrRequest) -> dict[str, JSONValue]:
         "retries": request.retries,
         "timeout_ms": request.timeout_ms,
     }
+    if request.document_schema is not None:
+        prompt = request.document_prompt
+        metadata["document_annotation"] = {
+            "schema_sha256": _sha256(request.document_schema),
+            "prompt_sha256": None if prompt is None else _sha256(prompt),
+        }
+    if request.image_schema is not None:
+        metadata["image_annotation"] = {"schema_sha256": _sha256(request.image_schema)}
+    return metadata
 
 
 def transcription_request_metadata(
@@ -222,6 +245,66 @@ def _timeout_milliseconds(timeout_seconds: float) -> int:
     return math.ceil(timeout_ms)
 
 
+def _reject_constant(name: str) -> None:
+    raise ValueError(f"{name} is not strict JSON")
+
+
+def parse_strict_json(
+    text: str, parse_number: Callable[[str], JSONScalar] | None = None
+) -> JSONValue:
+    """Decode JSON text and reject NaN and Infinity, which json.loads accepts.
+
+    `parse_number` gets the text of each number. Without it, a number too long for int fails.
+    """
+    value = json.loads(
+        text,
+        parse_constant=_reject_constant,
+        parse_float=parse_number,
+        parse_int=parse_number,
+    )
+    return cast(JSONValue, value)
+
+
+def compact_schema(option: str, text: str) -> str:
+    """Check that `text` is a bare JSON Schema of an object and return it as compact JSON."""
+    try:
+        schema = parse_strict_json(text)
+        compact = json.dumps(schema, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        compact.encode("utf-8")  # fails on half of a surrogate pair
+    except json.JSONDecodeError as error:
+        raise InputError(
+            f"{option} is not valid JSON (line {error.lineno}, column {error.colno})."
+        ) from error
+    except RecursionError as error:
+        raise InputError(f"{option} is nested too deeply.") from error
+    except ValueError as error:
+        raise InputError(
+            f"{option} contains NaN, Infinity or another value that strict JSON does not allow."
+        ) from error
+
+    if isinstance(schema, dict):
+        if schema.get("type") == "object":
+            return compact
+        if schema.get("type") == "json_schema" or "json_schema" in schema:
+            raise InputError(
+                f"{option} requires the bare JSON Schema, without the response_format wrapper."
+            )
+    raise InputError(f'{option} requires a JSON Schema with "type": "object" at the top level.')
+
+
+def _validate_document_prompt(prompt: str | None, document_schema: str | None) -> None:
+    if prompt is None:
+        return
+    if not prompt.strip():
+        raise InputError("--document-prompt must not be blank.")
+    if document_schema is None:
+        raise InputError("--document-prompt requires --document-schema.")
+    try:
+        prompt.encode("utf-8")
+    except UnicodeEncodeError as error:
+        raise InputError("--document-prompt must be valid Unicode text.") from error
+
+
 def ocr_request_factory(
     *,
     model: str,
@@ -234,6 +317,9 @@ def ocr_request_factory(
     image_min_size: int | None = None,
     include_blocks: bool = False,
     confidence: Confidence | None = None,
+    document_schema: str | None = None,
+    document_prompt: str | None = None,
+    image_schema: str | None = None,
     retries: int = DEFAULT_RETRIES,
     timeout_seconds: float = 300,
 ) -> Callable[[InputSource], OcrRequest]:
@@ -244,14 +330,25 @@ def ocr_request_factory(
     if table_format is not None and table_format not in _TABLE_FORMATS:
         raise InputError("--table-format must be 'markdown' or 'html'.")
     if confidence is not None and confidence not in _CONFIDENCE_VALUES:
-        raise InputError("--confidence must be 'page' or 'word'.")
+        raise InputError("--confidence must be 'page', 'word', or 'block'.")
+
+    _validate_document_prompt(document_prompt, document_schema)
+    if document_schema is not None:
+        document_schema = compact_schema("--document-schema", document_schema)
+    if image_schema is not None:
+        image_schema = compact_schema("--image-schema", image_schema)
 
     _validate_nonnegative_option(image_limit, "--image-limit")
     _validate_nonnegative_option(image_min_size, "--image-min-size")
-    if not include_images and (image_limit is not None or image_min_size is not None):
-        raise InputError("--image-limit and --image-min-size require --include-images.")
+    uses_images = include_images or image_schema is not None
+    if not uses_images and (image_limit is not None or image_min_size is not None):
+        raise InputError(
+            "--image-limit and --image-min-size require --include-images or --image-schema."
+        )
     _validate_retries(retries)
     timeout_ms = _timeout_milliseconds(timeout_seconds)
+    # Block scores arrive on the blocks, so asking for them asks for the blocks.
+    include_blocks = include_blocks or confidence == "block"
 
     def build(source: InputSource) -> OcrRequest:
         return OcrRequest(
@@ -266,6 +363,9 @@ def ocr_request_factory(
             image_min_size=image_min_size,
             include_blocks=include_blocks,
             confidence=confidence,
+            document_schema=document_schema,
+            document_prompt=document_prompt,
+            image_schema=image_schema,
             retries=retries,
             timeout_ms=timeout_ms,
         )
@@ -291,8 +391,9 @@ def transcription_request_factory(
         raise InputError("--language must not be blank.")
     if temperature is not None and not math.isfinite(temperature):
         raise InputError("--temperature must be finite.")
-    if len(context_bias) > 100:
-        raise InputError("--context-bias accepts at most 100 values.")
+    family = model_family(model)
+    if family == "v2" and len(context_bias) > 100:
+        raise InputError("--context-bias accepts at most 100 entries on Voxtral 2 models.")
     if any(not value.strip() for value in context_bias):
         raise InputError("--context-bias values must not be blank.")
     _validate_retries(retries)
@@ -306,7 +407,6 @@ def transcription_request_factory(
             seen_timestamps.add(timestamp)
             unique_timestamps.append(timestamp)
 
-    family = model_family(model)
     if family == "v2" and language is not None and unique_timestamps:
         raise InputError("--language cannot be combined with --timestamps on Voxtral 2 models.")
     if family == "v3":

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import json
 import math
 import mimetypes
 from collections.abc import Callable, Mapping
@@ -145,6 +146,13 @@ def _ocr_document(source: InputSource) -> dict[str, object]:
     return {"type": "document_url", "document_url": location}
 
 
+def _annotation_format(name: str, schema: str) -> dict[str, object]:
+    return {
+        "type": "json_schema",
+        "json_schema": {"name": name, "schema": json.loads(schema), "strict": True},
+    }
+
+
 class MistralGateway:
     def __init__(
         self,
@@ -162,6 +170,8 @@ class MistralGateway:
             "model": request.model,
             "document": _ocr_document(request.source),
             "timeout_ms": request.timeout_ms,
+            # Always sent: the SDK default is true since mistralai 2.7.2.
+            "include_blocks": request.include_blocks,
         }
         if request.pages is not None:
             kwargs["pages"] = request.pages
@@ -177,10 +187,18 @@ class MistralGateway:
             kwargs["image_limit"] = request.image_limit
         if request.image_min_size is not None:
             kwargs["image_min_size"] = request.image_min_size
-        if request.include_blocks:
-            kwargs["include_blocks"] = True
         if request.confidence is not None:
             kwargs["confidence_scores_granularity"] = request.confidence
+        if request.document_schema is not None:
+            kwargs["document_annotation_format"] = _annotation_format(
+                "document_annotation", request.document_schema
+            )
+        if request.document_prompt is not None:
+            kwargs["document_annotation_prompt"] = request.document_prompt
+        if request.image_schema is not None:
+            kwargs["bbox_annotation_format"] = _annotation_format(
+                "image_annotation", request.image_schema
+            )
         retry_config = _retry_config(request.retries)
         if retry_config is not None:
             kwargs["retries"] = retry_config

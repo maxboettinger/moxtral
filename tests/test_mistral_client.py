@@ -1,14 +1,21 @@
 from __future__ import annotations
 
 import inspect
-from collections.abc import Mapping
+import json
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
+from email import policy
+from email.parser import BytesParser
 from io import BufferedReader
 from pathlib import Path
 from types import TracebackType
 from typing import Self, cast
+from urllib.parse import parse_qs
 
+import httpx
 import pytest
+from conftest import ANNOTATED_OCR_RESPONSE
+from mistralai.client import Mistral
 from mistralai.client.utils.retries import RetryConfig
 
 from moxtral.mistral_client import (
@@ -21,6 +28,8 @@ from moxtral.models import (
     OcrSourceKind,
     SourceKind,
     TranscriptionRequest,
+    ocr_request_factory,
+    transcription_request_factory,
 )
 
 
@@ -236,6 +245,7 @@ def test_ocr_local_image_uses_image_data_url(tmp_path: Path) -> None:
                 "image_url": "data:image/png;base64,cG5n",
             },
             "timeout_ms": 1,
+            "include_blocks": False,
         }
     ]
 
@@ -283,6 +293,7 @@ def test_ocr_url_uses_original_url_and_omits_unset_options(
             "model": "ocr",
             "document": expected_document,
             "timeout_ms": 300_000,
+            "include_blocks": False,
         }
     ]
 
@@ -597,3 +608,250 @@ def test_retry_config_budget_is_finite_for_huge_retry_counts() -> None:
     # 10_000 + 1_000 = 11_000.
     expected = 19_000 + (100_000 - 4) * 11_000
     assert config.backoff.max_elapsed_time == expected
+
+
+def _wire_gateway(
+    payload: dict[str, object],
+    bodies: list[dict[str, object]],
+    *,
+    decode_body: Callable[[httpx.Request], dict[str, object]] | None = None,
+) -> MistralGateway:
+    """Build a gateway on the real SDK client whose HTTP requests never leave the process."""
+
+    def handle(http_request: httpx.Request) -> httpx.Response:
+        body = (
+            json.loads(http_request.content) if decode_body is None else decode_body(http_request)
+        )
+        bodies.append(body)
+        return httpx.Response(200, json=payload)
+
+    def factory(*, api_key: str) -> object:
+        return Mistral(api_key=api_key, client=httpx.Client(transport=httpx.MockTransport(handle)))
+
+    return MistralGateway("contract-test-only", client_factory=factory)
+
+
+def _decode_transcription_http_body(request: httpx.Request) -> dict[str, object]:
+    content_type = request.headers["content-type"]
+    media_type, _, _ = content_type.partition(";")
+    if media_type == "application/x-www-form-urlencoded":
+        entries = parse_qs(request.content.decode("ascii"))["context_bias"]
+    else:
+        assert media_type == "multipart/form-data"
+        message = BytesParser(policy=policy.default).parsebytes(
+            f"Content-Type: {content_type}\r\n\r\n".encode("ascii") + request.content
+        )
+        entries = [
+            part.get_content()
+            for part in message.iter_parts()
+            if part.get_param("name", header="content-disposition") == "context_bias"
+        ]
+    return {"media_type": media_type, "context_bias": entries}
+
+
+@pytest.mark.parametrize("count", [101, 1000])
+@pytest.mark.parametrize(
+    ("source_kind", "media_type"),
+    [
+        (SourceKind.FILE, "multipart/form-data"),
+        (SourceKind.URL, "application/x-www-form-urlencoded"),
+    ],
+)
+def test_voxtral_3_sends_all_context_bias_entries_in_order(
+    tmp_path: Path, count: int, source_kind: SourceKind, media_type: str
+) -> None:
+    if source_kind is SourceKind.FILE:
+        audio = tmp_path / "call.mp3"
+        audio.write_bytes(b"audio")
+        source = local_source(audio)
+    else:
+        source = url_source("https://example.test/call.mp3", filename="call.mp3")
+    entries = tuple(f"Entry {index}, with punctuation." for index in range(count))
+    payload: dict[str, object] = {
+        "model": "voxtral-mini-transcribe-3",
+        "text": "Transcribed text.",
+        "usage": {},
+        "language": "en",
+    }
+    bodies: list[dict[str, object]] = []
+    gateway = _wire_gateway(payload, bodies, decode_body=_decode_transcription_http_body)
+    request = transcription_request_factory(
+        model="voxtral-mini-transcribe-3", context_bias=entries, retries=0
+    )(source)
+
+    gateway.transcribe(request)
+
+    assert bodies == [{"media_type": media_type, "context_bias": list(entries)}]
+
+
+def _wire_payload(pages: Sequence[object]) -> dict[str, object]:
+    return {"model": "ocr", "pages": list(pages), "usage_info": {"pages_processed": len(pages)}}
+
+
+def _wire_request(**options: object) -> OcrRequest:
+    source = url_source("https://example.test/report.pdf", filename="report.pdf")
+    return ocr_request_factory(model="ocr", retries=0, **options)(source)  # ty: ignore[invalid-argument-type]
+
+
+@pytest.mark.parametrize(
+    ("options", "include_blocks", "granularity"),
+    [
+        ({}, False, None),
+        ({"include_blocks": True}, True, None),
+        ({"confidence": "word"}, False, "word"),
+        ({"confidence": "block"}, True, "block"),
+    ],
+)
+def test_ocr_http_body_always_states_include_blocks(
+    options: dict[str, object],
+    include_blocks: bool,
+    granularity: str | None,
+) -> None:
+    bodies: list[dict[str, object]] = []
+    gateway = _wire_gateway(_wire_payload([]), bodies)
+
+    gateway.ocr(_wire_request(**options))
+
+    (body,) = bodies
+    assert body["include_blocks"] is include_blocks
+    assert body.get("confidence_scores_granularity") == granularity
+
+
+def test_block_confidence_scores_survive_the_sdk_response_mapping() -> None:
+    box = {"top_left_x": 1, "top_left_y": 2, "bottom_right_x": 3, "bottom_right_y": 4}
+    blocks = [
+        {
+            **box,
+            "type": "text",
+            "content": "Total",
+            "confidence_scores": {
+                "average_content_confidence_score": 0.98,
+                "minimum_content_confidence_score": 0.71,
+                "block_type_confidence_score": 0.99,
+            },
+        },
+        {
+            **box,
+            "type": "image",
+            "content": "![img-0.jpeg](img-0.jpeg)",
+            "image_id": "img-0.jpeg",
+            "confidence_scores": {
+                "average_content_confidence_score": None,
+                "minimum_content_confidence_score": None,
+                "block_type_confidence_score": 0.87,
+            },
+        },
+    ]
+    page = {
+        "index": 0,
+        "markdown": "Total",
+        "images": [],
+        "dimensions": {"dpi": 200, "height": 100, "width": 100},
+        "confidence_scores": {
+            "average_page_confidence_score": 0.95,
+            "minimum_page_confidence_score": 0.71,
+        },
+        "blocks": blocks,
+    }
+    gateway = _wire_gateway(_wire_payload([page]), [])
+
+    result = gateway.ocr(_wire_request(confidence="block"))
+
+    assert result == _wire_payload([page])
+
+
+_INVOICE_SCHEMA = """{
+  "type": "object",
+  "title": "Invoice",
+  "required": ["number", "lines"],
+  "properties": {
+    "number": {"type": "string", "description": "The invoice number, e.g. Größe-1"},
+    "currency": {"enum": ["EUR", "USD", null], "default": null},
+    "due_date": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+    "lines": {"type": "array", "items": {"$ref": "#/$defs/line"}}
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "line": {
+      "type": "object",
+      "properties": {"amount": {"type": "number", "minimum": 0.5}},
+      "additionalProperties": false
+    }
+  }
+}"""
+_CHART_SCHEMA = '{"type": "object", "properties": {"summary": {"type": "string"}}}'
+
+
+def _response_format(name: str, schema: str) -> dict[str, object]:
+    return {
+        "type": "json_schema",
+        "json_schema": {"name": name, "schema": json.loads(schema), "strict": True},
+    }
+
+
+def test_both_schemas_reach_the_http_body_unchanged_next_to_other_options() -> None:
+    bodies: list[dict[str, object]] = []
+    gateway = _wire_gateway(_wire_payload([]), bodies)
+
+    gateway.ocr(
+        _wire_request(
+            document_schema=_INVOICE_SCHEMA,
+            document_prompt=" Amounts are in EUR.\n",
+            image_schema=_CHART_SCHEMA,
+            image_min_size=200,
+            confidence="block",
+            table_format="html",
+            extract_header=True,
+        )
+    )
+
+    (body,) = bodies
+    assert body == {
+        "model": "ocr",
+        "document": {"type": "document_url", "document_url": "https://example.test/report.pdf"},
+        "table_format": "html",
+        "extract_header": True,
+        "include_blocks": True,
+        "confidence_scores_granularity": "block",
+        "image_min_size": 200,
+        "document_annotation_format": _response_format("document_annotation", _INVOICE_SCHEMA),
+        "document_annotation_prompt": " Amounts are in EUR.\n",
+        "bbox_annotation_format": _response_format("image_annotation", _CHART_SCHEMA),
+    }
+    # Dictionary equality ignores the key order, which can change what the model returns.
+    sent = cast("dict[str, dict[str, object]]", body["document_annotation_format"])
+    assert json.dumps(sent["json_schema"]["schema"]) == json.dumps(json.loads(_INVOICE_SCHEMA))
+
+
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        ({}, {}),
+        (
+            {"document_schema": _CHART_SCHEMA},
+            {"document_annotation_format": _response_format("document_annotation", _CHART_SCHEMA)},
+        ),
+        (
+            {"image_schema": _CHART_SCHEMA},
+            {"bbox_annotation_format": _response_format("image_annotation", _CHART_SCHEMA)},
+        ),
+    ],
+)
+def test_unused_annotation_options_send_nothing(
+    options: dict[str, object], expected: dict[str, object]
+) -> None:
+    client = FakeClient(response_payload={"pages": []})
+
+    MistralGateway("key", client_factory=FakeFactory([client])).ocr(_wire_request(**options))
+
+    (call,) = client.ocr.calls
+    assert {key: value for key, value in call.items() if "annotation" in key} == expected
+    assert "include_image_base64" not in call
+
+
+def test_annotations_survive_the_sdk_response_mapping_as_raw_json_text() -> None:
+    gateway = _wire_gateway(dict(ANNOTATED_OCR_RESPONSE), [])
+
+    result = gateway.ocr(_wire_request(document_schema=_CHART_SCHEMA, image_schema=_CHART_SCHEMA))
+
+    assert result == ANNOTATED_OCR_RESPONSE

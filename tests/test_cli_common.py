@@ -8,12 +8,13 @@ import pytest
 
 from moxtral.cli.common import (
     candidate_secrets,
+    read_option_file,
     redact_result,
     report_error,
     safe_terminal_text,
 )
 from moxtral.config import ConfigStore
-from moxtral.errors import ConfigError
+from moxtral.errors import ConfigError, InputError
 from moxtral.models import ApiResult, InputSource, Operation, SourceKind
 
 
@@ -154,3 +155,56 @@ def test_redact_result_recursively_cleans_source_keys_and_values() -> None:
         "[REDACTED]": "first",
         "[REDACTED][REDACTED]": "response-[REDACTED]",
     }
+
+
+@pytest.mark.parametrize(("prefix", "offset"), [(b"", 8), (b"\xef\xbb\xbf", 11)])
+def test_read_option_file_names_the_offset_of_invalid_utf8(
+    tmp_path: Path, prefix: bytes, offset: int
+) -> None:
+    path = tmp_path / "schema.json"
+    path.write_bytes(prefix + b"private \xff")
+
+    with pytest.raises(InputError) as raised:
+        read_option_file("--document-schema", path)
+
+    assert str(raised.value) == (
+        f"--document-schema requires a UTF-8 file, but byte offset {offset} is invalid."
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ('{"a":  "caf\\u00e9", "n": 59.90}', '{"a":  "caf\\u00e9", "n": 59.90}'),
+        ('{"n": 59.90,  "a": "k\\u0065y-1 \\ud800"}', '{"n": 59.90,  "a": "[REDACTED] \\ud800"}'),
+        ('"\\\\\\"k\\u0065y-1\\\\"', '"\\\\\\"[REDACTED]\\\\"'),
+        ('{"a": "key-1", "b": ', '{"a": "[REDACTED]", "b": '),
+        ("[" * 100_000, "[" * 100_000),
+    ],
+    ids=["unchanged", "escaped", "quotes", "invalid", "nested"],
+)
+def test_redact_result_decodes_the_strings_of_an_annotation(text: str, expected: str) -> None:
+    result = ApiResult(
+        operation=Operation.OCR,
+        source=InputSource(kind=SourceKind.URL, value="https://example.test/a", filename="a"),
+        request_metadata={},
+        response={
+            "document_annotation": text,
+            "pages": [{"images": [{"image_annotation": text}], "markdown": "k\\u0065y-1"}],
+        },
+        created_at=datetime(2025, 1, 2, tzinfo=UTC),
+    )
+
+    assert redact_result(result, ("key-1",)).response == {
+        "document_annotation": expected,
+        "pages": [{"images": [{"image_annotation": expected}], "markdown": "k\\u0065y-1"}],
+    }
+
+
+def test_read_option_file_names_the_cause_without_the_path(tmp_path: Path) -> None:
+    with pytest.raises(InputError) as raised:
+        read_option_file("--document-schema", tmp_path / "missing.json")
+
+    assert str(raised.value) == (
+        "--document-schema could not read the file: No such file or directory."
+    )
