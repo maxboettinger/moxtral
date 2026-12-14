@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, cast
 
 import click
 
-from moxtral.cli.common import nonnegative_integer
+from moxtral.cli.common import nonnegative_integer, read_option_file
 from moxtral.cli.options import global_options
 from moxtral.cli.runner import (
     BatchPlan,
@@ -14,8 +14,9 @@ from moxtral.cli.runner import (
     run_batch,
     validate_options,
 )
-from moxtral.formatters import format_ocr_markdown
+from moxtral.formatters import format_ocr_markdown, unusable_annotations
 from moxtral.models import (
+    ApiResult,
     Confidence,
     OcrRequest,
     Operation,
@@ -41,6 +42,21 @@ def create_gateway(api_key: str) -> OcrGateway:
 
 def create_result_store() -> ResultStore:
     return ResultStore()
+
+
+def _read_schema(option: str, path: Path | None) -> str | None:
+    return None if path is None else validate_options(read_option_file, option, path)
+
+
+def _annotation_warning(request: OcrRequest, result: ApiResult) -> str | None:
+    kinds = unusable_annotations(
+        result.response,
+        document=request.document_schema is not None,
+        images=request.image_schema is not None,
+    )
+    if not kinds:
+        return None
+    return f"{' and '.join(kinds)} missing or not valid JSON; use --force to request it again."
 
 
 @click.command(
@@ -91,13 +107,13 @@ def create_result_store() -> ResultStore:
     "--image-limit",
     type=int,
     callback=nonnegative_integer,
-    help="Maximum number of images to extract (requires --include-images).",
+    help="Maximum number of images to extract (requires --include-images or --image-schema).",
 )
 @click.option(
     "--image-min-size",
     type=int,
     callback=nonnegative_integer,
-    help="Minimum image height and width (requires --include-images).",
+    help="Minimum image height and width (requires --include-images or --image-schema).",
 )
 @click.option(
     "--include-blocks",
@@ -110,6 +126,24 @@ def create_result_store() -> ResultStore:
     default="none",
     show_default=True,
     help="Confidence score granularity; block needs OCR 4.1 and turns on --include-blocks.",
+)
+@click.option(
+    "--document-schema",
+    type=click.Path(path_type=Path, readable=False),
+    metavar="FILE",
+    help="Extract the fields of this JSON Schema file from the document. "
+    "Annotated pages cost more.",
+)
+@click.option(
+    "--document-prompt",
+    help="Instructions for the document extraction (requires --document-schema).",
+)
+@click.option(
+    "--image-schema",
+    type=click.Path(path_type=Path, readable=False),
+    metavar="FILE",
+    help="Describe each extracted image with the fields of this JSON Schema file. "
+    "Annotated pages cost more.",
 )
 @batch_options(stdout_help="Also write OCR Markdown to standard output.")
 @global_options
@@ -127,6 +161,9 @@ def ocr(
     image_min_size: int | None,
     include_blocks: bool,
     confidence: str,
+    document_schema: Path | None,
+    document_prompt: str | None,
+    image_schema: Path | None,
     output_dir: Path | None,
     output_format: str,
     timeout: float,
@@ -155,6 +192,9 @@ def ocr(
         image_min_size=image_min_size,
         include_blocks=include_blocks,
         confidence=selected_confidence,
+        document_schema=_read_schema("--document-schema", document_schema),
+        document_prompt=document_prompt,
+        image_schema=_read_schema("--image-schema", image_schema),
         timeout_seconds=timeout,
         retries=retries,
     )
@@ -185,6 +225,7 @@ def ocr(
             create_service=lambda api_key: OcrService(create_gateway(api_key)),
             create_store=create_result_store,
             format_markdown=format_ocr_markdown,
+            result_warning=_annotation_warning,
         ),
         output,
         dedupe,

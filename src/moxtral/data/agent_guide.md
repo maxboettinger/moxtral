@@ -62,8 +62,10 @@ every named file stay redacted). `--version` goes before it.
 
 `ocr` options: `--pages 0,2-4` (zero-based), `--table-format inline|markdown|html`,
 `--include-images`, `--image-limit N` and `--image-min-size N` (require
-`--include-images`), `--include-blocks`, `--confidence none|page|word`,
-`--extract-header`, `--extract-footer`, `--model` (default `mistral-ocr-latest`).
+`--include-images` or `--image-schema`), `--include-blocks`, `--confidence none|page|word`,
+`--extract-header`, `--extract-footer`, `--model` (default `mistral-ocr-latest`),
+`--document-schema FILE` and `--image-schema FILE` (a bare JSON Schema with `"type": "object"`;
+annotated pages cost more), `--document-prompt TEXT` (requires `--document-schema`).
 
 `transcribe` options: `--diarize`, `--timestamps segment|word` (repeatable),
 `--language CODE`, `--temperature FLOAT`, `--context-bias TEXT` (repeatable),

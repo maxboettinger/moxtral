@@ -7,7 +7,8 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import cast
 
-from moxtral.models import ApiResult, JSONMapping, JSONValue
+from moxtral.console import sanitize_terminal_text
+from moxtral.models import ApiResult, JSONMapping, JSONValue, parse_strict_json
 
 _TIMESTAMP_SEPARATOR = "\N{EN DASH}"
 
@@ -82,9 +83,62 @@ def _page_number(page: Mapping[str, object], position: int) -> int:
     return position + 1
 
 
+def _readable_annotation(annotation: object) -> str | None:
+    """Pretty-print the JSON text of an annotation, or return None if it is not strict JSON."""
+    if not isinstance(annotation, str):
+        return None
+    try:
+        document = serialize_json(parse_strict_json(annotation))
+        document.encode("utf-8")  # fails on half of a surrogate pair
+    except (ValueError, RecursionError):
+        return None
+    return document
+
+
+def _annotation_section(heading: str, annotation: object) -> str | None:
+    """Render an annotation as a fenced block under its heading, or None if it is empty."""
+    text = _string(annotation)
+    if text is None:
+        return None
+    document = _readable_annotation(text)
+    if document is not None:
+        return f"{heading}\n\n```json\n{document}```"
+    # Sanitize first: a control character removed later could join two runs of backticks.
+    text = sanitize_terminal_text(text)
+    longest_run = max(map(len, re.findall(r"`+", text)), default=0)
+    fence = "`" * max(3, longest_run + 1)
+    return f"{heading}\n\n{fence}\n{text}\n{fence}"
+
+
+def _mappings(value: object) -> list[Mapping[str, object]]:
+    """Return the objects of a JSON array and skip everything else."""
+    if not isinstance(value, list):
+        return []
+    return [cast(Mapping[str, object], item) for item in value if isinstance(item, Mapping)]
+
+
+def unusable_annotations(response: JSONMapping, *, document: bool, images: bool) -> list[str]:
+    """Name each requested kind of annotation that is missing or not valid JSON."""
+    kinds: list[str] = []
+    if document and _readable_annotation(response.get("document_annotation")) is None:
+        kinds.append("document annotation")
+    if images and any(
+        _readable_annotation(image.get("image_annotation")) is None
+        for page in _mappings(response.get("pages"))
+        for image in _mappings(page.get("images"))
+    ):
+        kinds.append("image annotation")
+    return kinds
+
+
 def format_ocr_markdown(result: ApiResult) -> str:
     """Render an OCR API result as deterministic Markdown."""
     sections = [_provenance(result, "OCR Result")]
+    annotation = _annotation_section(
+        "## Document annotation", result.response.get("document_annotation")
+    )
+    if annotation is not None:
+        sections.append(annotation)
     pages = result.response.get("pages")
     if isinstance(pages, list):
         for position, value in enumerate(pages):
@@ -101,6 +155,13 @@ def format_ocr_markdown(result: ApiResult) -> str:
                 parts.append(markdown)
             if footer is not None:
                 parts.append(footer)
+            for image in _mappings(page.get("images")):
+                image_id = _string(image.get("id")) or "unknown"
+                annotation = _annotation_section(
+                    f"### Image annotation: {image_id}", image.get("image_annotation")
+                )
+                if annotation is not None:
+                    parts.append(annotation)
             sections.append("\n\n".join(parts))
     return "\n\n".join(sections) + "\n"
 

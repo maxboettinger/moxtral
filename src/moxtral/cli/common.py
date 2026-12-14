@@ -12,6 +12,7 @@ from moxtral.config import ConfigStore
 from moxtral.console import sanitize_terminal_text
 from moxtral.errors import (
     InputError,
+    error_cause,
     format_debug_exception,
     redact,
     translate_exception,
@@ -24,7 +25,7 @@ def read_option_file(option: str, path: Path) -> str:
     try:
         return path.read_bytes().decode("utf-8-sig")
     except OSError as error:
-        raise InputError(f"{option} could not read the file.") from error
+        raise InputError(f"{option} could not read the file: {error_cause(error)}.") from error
     except UnicodeDecodeError as error:
         raise InputError(f"{option} requires a UTF-8 file.") from error
 

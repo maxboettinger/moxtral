@@ -8,12 +8,13 @@ import pytest
 
 from moxtral.cli.common import (
     candidate_secrets,
+    read_option_file,
     redact_result,
     report_error,
     safe_terminal_text,
 )
 from moxtral.config import ConfigStore
-from moxtral.errors import ConfigError
+from moxtral.errors import ConfigError, InputError
 from moxtral.models import ApiResult, InputSource, Operation, SourceKind
 
 
@@ -154,3 +155,12 @@ def test_redact_result_recursively_cleans_source_keys_and_values() -> None:
         "[REDACTED]": "first",
         "[REDACTED][REDACTED]": "response-[REDACTED]",
     }
+
+
+def test_read_option_file_names_the_cause_without_the_path(tmp_path: Path) -> None:
+    with pytest.raises(InputError) as raised:
+        read_option_file("--document-schema", tmp_path / "missing.json")
+
+    assert str(raised.value) == (
+        "--document-schema could not read the file: No such file or directory."
+    )

@@ -14,6 +14,7 @@ from urllib.parse import parse_qs
 
 import httpx
 import pytest
+from conftest import ANNOTATED_OCR_RESPONSE
 from mistralai.client import Mistral
 from mistralai.client.utils.retries import RetryConfig
 
@@ -757,3 +758,100 @@ def test_block_confidence_scores_survive_the_sdk_response_mapping() -> None:
     result = gateway.ocr(_wire_request(confidence="block"))
 
     assert result == _wire_payload([page])
+
+
+_INVOICE_SCHEMA = """{
+  "type": "object",
+  "title": "Invoice",
+  "required": ["number", "lines"],
+  "properties": {
+    "number": {"type": "string", "description": "The invoice number, e.g. Größe-1"},
+    "currency": {"enum": ["EUR", "USD", null], "default": null},
+    "due_date": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+    "lines": {"type": "array", "items": {"$ref": "#/$defs/line"}}
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "line": {
+      "type": "object",
+      "properties": {"amount": {"type": "number", "minimum": 0.5}},
+      "additionalProperties": false
+    }
+  }
+}"""
+_CHART_SCHEMA = '{"type": "object", "properties": {"summary": {"type": "string"}}}'
+
+
+def _response_format(name: str, schema: str) -> dict[str, object]:
+    return {
+        "type": "json_schema",
+        "json_schema": {"name": name, "schema": json.loads(schema), "strict": True},
+    }
+
+
+def test_both_schemas_reach_the_http_body_unchanged_next_to_other_options() -> None:
+    bodies: list[dict[str, object]] = []
+    gateway = _wire_gateway(_wire_payload([]), bodies)
+
+    gateway.ocr(
+        _wire_request(
+            document_schema=_INVOICE_SCHEMA,
+            document_prompt=" Amounts are in EUR.\n",
+            image_schema=_CHART_SCHEMA,
+            image_min_size=200,
+            confidence="block",
+            table_format="html",
+            extract_header=True,
+        )
+    )
+
+    (body,) = bodies
+    assert body == {
+        "model": "ocr",
+        "document": {"type": "document_url", "document_url": "https://example.test/report.pdf"},
+        "table_format": "html",
+        "extract_header": True,
+        "include_blocks": True,
+        "confidence_scores_granularity": "block",
+        "image_min_size": 200,
+        "document_annotation_format": _response_format("document_annotation", _INVOICE_SCHEMA),
+        "document_annotation_prompt": " Amounts are in EUR.\n",
+        "bbox_annotation_format": _response_format("image_annotation", _CHART_SCHEMA),
+    }
+    # Dictionary equality ignores the key order, which can change what the model returns.
+    sent = cast("dict[str, dict[str, object]]", body["document_annotation_format"])
+    assert json.dumps(sent["json_schema"]["schema"]) == json.dumps(json.loads(_INVOICE_SCHEMA))
+
+
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        ({}, {}),
+        (
+            {"document_schema": _CHART_SCHEMA},
+            {"document_annotation_format": _response_format("document_annotation", _CHART_SCHEMA)},
+        ),
+        (
+            {"image_schema": _CHART_SCHEMA},
+            {"bbox_annotation_format": _response_format("image_annotation", _CHART_SCHEMA)},
+        ),
+    ],
+)
+def test_unused_annotation_options_send_nothing(
+    options: dict[str, object], expected: dict[str, object]
+) -> None:
+    client = FakeClient(response_payload={"pages": []})
+
+    MistralGateway("key", client_factory=FakeFactory([client])).ocr(_wire_request(**options))
+
+    (call,) = client.ocr.calls
+    assert {key: value for key, value in call.items() if "annotation" in key} == expected
+    assert "include_image_base64" not in call
+
+
+def test_annotations_survive_the_sdk_response_mapping_as_raw_json_text() -> None:
+    gateway = _wire_gateway(dict(ANNOTATED_OCR_RESPONSE), [])
+
+    result = gateway.ocr(_wire_request(document_schema=_CHART_SCHEMA, image_schema=_CHART_SCHEMA))
+
+    assert result == ANNOTATED_OCR_RESPONSE
