@@ -396,12 +396,20 @@ def test_extensible_pcm_matches_plain_pcm(tmp_path: Path, valid_bits: int) -> No
 _LAYOUT_PCM = bytes(range(256)) * 375  # 3 seconds of 16-bit stereo at 8 kHz
 
 
-def _layout_wav(mask: int, channels: int = 2, pcm: bytes = _LAYOUT_PCM) -> bytes:
-    fmt = struct.pack("<HHIIHH", 0xFFFE, channels, 8_000, 16_000 * channels, 2 * channels, 16)
+def _layout_wav(
+    mask: int,
+    channels: int = 2,
+    pcm: bytes = _LAYOUT_PCM,
+    *,
+    bits: int = 16,
+    valid_bits: int = 16,
+) -> bytes:
+    alignment = channels * bits // 8
+    fmt = struct.pack("<HHIIHH", 0xFFFE, channels, 8_000, 8_000 * alignment, alignment, bits)
     guid = struct.pack("<I", 1) + bytes.fromhex("00001000800000aa00389b71")
     return _riff(
         wav_chunk(b"JUNK", b"odd"),
-        wav_chunk(b"fmt ", fmt + struct.pack("<HHI", 22, 16, mask) + guid),
+        wav_chunk(b"fmt ", fmt + struct.pack("<HHI", 22, valid_bits, mask) + guid),
         wav_chunk(b"data", pcm),
         wav_chunk(b"LIST", b"INFOprivate"),
     )
@@ -449,6 +457,28 @@ def test_nondefault_channel_layouts_stay_distinct(tmp_path: Path) -> None:
     assert uploads[0xC][0] != uploads[0x30][0]
     assert uploads[0xC][1] != uploads[0x30][1]
     assert uploads[0xC][1] != uploads[0x3][1]
+
+
+@pytest.mark.parametrize(("bits", "valid_bits"), [(16, 12), (24, 20)])
+def test_nondefault_channel_layouts_keep_the_valid_bits(
+    tmp_path: Path, bits: int, valid_bits: int
+) -> None:
+    pcm = (_LAYOUT_PCM * 2)[: 24_000 * 2 * bits // 8]
+    uploads = {
+        (mask, valid): _upload(tmp_path, _layout_wav(mask, pcm=pcm, bits=bits, valid_bits=valid))
+        for mask in (0xC, 0x30)
+        for valid in (valid_bits, bits)
+    }
+    for (mask, valid), (upload, _) in uploads.items():
+        chunks = _chunks(upload)
+        assert list(chunks) == [b"fmt ", b"data"]
+        assert chunks[b"data"] == pcm
+        assert struct.unpack_from("<HHIIHH", chunks[b"fmt "]) == (
+            0xFFFE, 2, 8_000, 8_000 * 2 * bits // 8, 2 * bits // 8, bits
+        )  # fmt: skip
+        assert struct.unpack_from("<HHI", chunks[b"fmt "], 16) == (22, valid, mask)
+        assert _upload(tmp_path, upload) == uploads[(mask, valid)]
+    assert len({digest for _, digest in uploads.values()}) == len(uploads)
 
 
 @pytest.mark.parametrize(
