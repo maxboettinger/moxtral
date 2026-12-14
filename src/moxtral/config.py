@@ -17,9 +17,10 @@ from moxtral.errors import ConfigError
 
 _CONFIG_NAMES: Final = {"api-key": "api_key"}
 _SUPPORTED_KEYS: Final = {"config_version", *_CONFIG_NAMES.values()}
-# A basic or a literal TOML string as the value of an api_key line.
+# A basic or a literal TOML string as the value of an api_key line, whose name may be quoted.
 _API_KEY_LINE: Final = re.compile(
-    r"""^[ \t]*api_key[ \t]*=[ \t]*("(?:[^"\\\n]|\\.)*"|'[^'\n]*')""", re.MULTILINE
+    r"""^[ \t]*(?:api_key|"api_key"|'api_key')[ \t]*=[ \t]*("(?:[^"\\\n]|\\.)*"|'[^'\n]*')""",
+    re.MULTILINE,
 )
 
 

@@ -178,14 +178,13 @@ def _holds(path: Path, content: bytes) -> bool | None:
     """Return None if the name is free, else whether a regular file there holds `content`.
 
     Only a regular file can count as the copy. A symlink or a named pipe is a collision,
-    and reading a named pipe would block.
+    and reading a named pipe would block. Any other `lstat` error propagates, because it
+    would recur for every name.
     """
     try:
         mode = path.lstat().st_mode
     except FileNotFoundError:
         return None
-    except OSError:
-        return False
     if not stat.S_ISREG(mode):
         return False
     try:

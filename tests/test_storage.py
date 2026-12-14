@@ -590,6 +590,36 @@ def test_copy_does_not_count_a_symlink_as_the_copy(tmp_path: Path) -> None:
     assert not copies.markdown.is_symlink()
 
 
+@pytest.mark.skipif(
+    os.name != "posix" or os.geteuid() == 0, reason="needs a directory that cannot be searched"
+)
+def test_copy_into_a_directory_that_cannot_be_searched_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    saved = _saved_pair(tmp_path / "saved")
+    contents = read_saved(saved)
+    output_dir = tmp_path / "out"
+    output_dir.mkdir()
+    destinations = storage._copy_destinations
+    tried: list[int] = []
+
+    def bounded(directory: Path, names: dict[str, str], suffix: int, name_max: int) -> object:
+        tried.append(suffix)
+        if len(tried) > 5:
+            raise AssertionError("copy keeps trying new names")
+        return destinations(directory, names, suffix, name_max)
+
+    monkeypatch.setattr(storage, "_copy_destinations", bounded)
+    output_dir.chmod(0o600)
+    try:
+        with pytest.raises(PersistenceError, match="Could not copy result"):
+            ResultStore().copy(Operation.OCR, saved, contents, output_dir)
+    finally:
+        output_dir.chmod(0o700)
+
+    assert tried == [0]
+
+
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="named pipes need POSIX")
 def test_copy_treats_a_named_pipe_as_a_collision(tmp_path: Path) -> None:
     saved = _saved_pair(tmp_path / "saved")

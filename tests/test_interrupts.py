@@ -5,7 +5,7 @@ import threading
 
 import pytest
 
-from moxtral.cli.interrupts import deferred_interrupt
+from moxtral.cli.interrupts import deferred_interrupt, interruptible
 
 
 def test_ctrl_c_waits_until_the_block_ends() -> None:
@@ -28,6 +28,42 @@ def test_a_second_ctrl_c_raises_at_once() -> None:
         steps.append("after the second Ctrl-C")
 
     assert steps == ["after the first Ctrl-C"]
+
+
+def test_ctrl_c_in_an_interruptible_part_raises_at_once() -> None:
+    steps: list[str] = []
+
+    with pytest.raises(KeyboardInterrupt), deferred_interrupt():
+        with interruptible():
+            signal.raise_signal(signal.SIGINT)
+            steps.append("after Ctrl-C in the interruptible part")
+        steps.append("after the interruptible part")
+
+    assert steps == []
+
+
+def test_ctrl_c_before_an_interruptible_part_still_waits_until_the_block_ends() -> None:
+    steps: list[str] = []
+
+    with pytest.raises(KeyboardInterrupt), deferred_interrupt():
+        signal.raise_signal(signal.SIGINT)
+        with interruptible():
+            steps.append("in the interruptible part")
+        steps.append("after the interruptible part")
+
+    assert steps == ["in the interruptible part", "after the interruptible part"]
+
+
+def test_ctrl_c_after_an_interruptible_part_waits_again() -> None:
+    steps: list[str] = []
+
+    with pytest.raises(KeyboardInterrupt), deferred_interrupt():
+        with interruptible():
+            pass
+        signal.raise_signal(signal.SIGINT)
+        steps.append("after Ctrl-C")
+
+    assert steps == ["after Ctrl-C"]
 
 
 def test_a_block_without_ctrl_c_ends_normally_and_restores_the_handler() -> None:

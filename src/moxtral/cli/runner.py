@@ -17,7 +17,7 @@ from moxtral.cli.common import (
     report_error,
     safe_terminal_text,
 )
-from moxtral.cli.interrupts import deferred_interrupt
+from moxtral.cli.interrupts import deferred_interrupt, interruptible
 from moxtral.config import ConfigStore, check_data_directory
 from moxtral.console import OutputWriteError
 from moxtral.dedupe import (
@@ -344,8 +344,10 @@ class _BatchRun(Generic[RequestT]):
         return payloads
 
     def _write_stdout(self, text: str) -> None:
+        """Write to stdout. Ctrl-C during the write ends the stream there."""
         self._stdout_cut = True
-        self._context.consoles.write_stdout(text)
+        with interruptible():
+            self._context.consoles.write_stdout(text)
         self._stdout_cut = False
 
     def _report_failure(
@@ -412,14 +414,17 @@ class _BatchRun(Generic[RequestT]):
         require_markdown, require_json = self._required_formats()
         markdown: str | None = None
         contents: dict[str, bytes] | None = None
+        unreadable: PersistenceError | None = None
 
         def can_replace_request(match: DedupeMatch) -> bool:
-            nonlocal markdown, contents
+            nonlocal markdown, contents, unreadable
             read: dict[str, bytes] | None = None
             if self._options.output_dir is not None:
                 try:
                     read = read_saved(self._selected_files(match))
-                except PersistenceError:
+                except PersistenceError as error:
+                    if not isinstance(error.__cause__, FileNotFoundError):
+                        unreadable = error
                     return False
             text: str | None = None
             if self._options.write_markdown_stdout:
@@ -450,6 +455,11 @@ class _BatchRun(Generic[RequestT]):
                     )
                 )
             return None
+        if match is None and unreadable is not None:
+            # Paying again would repeat a result that is already saved.
+            raise PersistenceError(
+                f"{unreadable} Use --force to process the source again."
+            ) from unreadable
         return None if match is None else _Duplicate(match, markdown, contents)
 
     def _read_existing_markdown(self, path: Path) -> str | None:

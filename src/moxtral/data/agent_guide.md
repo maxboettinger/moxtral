@@ -19,7 +19,9 @@ and `transcribe` (audio -> text). Both commands share one output and error model
    operation, content, and request options within `--dedupe-window` days
    (default `30`), with existing files still covering this run's needs. With
    `--stdout` or `--output-dir`, those files must be readable, else an older
-   match is used or the source is processed.
+   match is used. With `--stdout` alone and no readable match, the source is
+   processed; with `--output-dir`, it fails with `persistence_error` and no API
+   call (`--force` processes it again).
    Skips need no API key; a run where every source is a duplicate exits `0`
    with no network calls. With `--output-dir`, a skip copies the saved files
    into that directory. `--force` bypasses (and still records the new
@@ -115,14 +117,15 @@ without an outcome, in input order, before the summary). `reason` is
 `setup_error` or `interrupted`. Ctrl-C during an API call makes that source
 `not_processed` with `interrupted`; it may have been billed. Ctrl-C after the
 result arrived waits until the result is saved, indexed, and reported, so a
-rerun skips it. A record and its count are written together, and Ctrl-C during
-the final records waits until they are written. A second Ctrl-C stops at once:
+rerun skips it. A record and its count are written together, and Ctrl-C before
+or between the final records waits until they are written. Ctrl-C while a record
+is written to stdout ends the stream there, and a second Ctrl-C stops at once:
 
     {"schema_version":2,"status":"not_processed","source":"b.pdf","reason":"interrupted"}
 
 Final record of a run, also after a setup failure or Ctrl-C. It is missing
-after a closed pipe, a failed write to stdout, or a second Ctrl-C during a write
-to stdout (the stream ends there, and no `not_processed` records follow). Under
+after a closed pipe, a failed write to stdout, or Ctrl-C during a write to
+stdout (the stream ends there, and no `not_processed` records follow). Under
 `--dry-run`, would-be duplicates count under `skipped`. `not_processed` is
 always present and is `0` for a completed run:
 

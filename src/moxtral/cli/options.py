@@ -38,9 +38,15 @@ def _set_context(ctx: click.Context, updated: AppContext) -> None:
         node = node.parent
 
 
+# Not readable=True: ConfigStore reports an unreadable file as a setup error.
+_CONFIG_FILE = click.Path(path_type=Path, dir_okay=False, readable=False)
+
+
 def _apply_config(ctx: click.Context, param: click.Parameter, value: tuple[Path, ...]) -> None:
     current = ctx.ensure_object(AppContext)
     if value:
+        # Only the last value is used, so an earlier one may be a directory.
+        _CONFIG_FILE.convert(value[-1], param, ctx)
         given = (*current.given_config_paths, *value)
         _set_context(ctx, replace(current, config_path=value[-1], given_config_paths=given))
 
@@ -55,8 +61,8 @@ def global_options(command: _Command) -> _Command:
     command = click.option(
         "--config",
         "config_path",
-        # Not readable=True: ConfigStore reports an unreadable file as a setup error.
-        type=click.Path(path_type=Path, dir_okay=False, readable=False),
+        type=click.Path(path_type=Path, readable=False),
+        metavar="FILE",
         multiple=True,
         is_eager=True,
         callback=_apply_config,

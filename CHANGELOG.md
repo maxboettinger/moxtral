@@ -37,10 +37,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `not_processed` record, with reason `setup_error` or `interrupted`. A source
   whose API call Ctrl-C ended may have been billed. Ctrl-C after the result
   arrived waits until the result is saved, indexed, and reported, so a rerun
-  skips it. Ctrl-C while a record or the final records are written waits until
-  they are written, so the counts match the records. A second Ctrl-C stops at
-  once; if it hits while a record is written to stdout, the stream ends there,
-  with no further record and no summary.
+  skips it. Ctrl-C before or between the records of a source or the final
+  records waits until they are written, so the counts match the records. Ctrl-C
+  while a record is written to stdout ends the stream there, with no further
+  record and no summary. A second Ctrl-C stops at once.
 - Copy the saved files that `--format` selects into `--output-dir` when a
   duplicate is skipped, without an API call. A regular file of that name with the
   same content counts as the copy. Other content, a symlink, or another file type
@@ -49,8 +49,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Add `saved` to the `skipped` record, shaped as in an `ok` record. Both paths
   are `null` without `--output-dir`.
 - Accept `--debug` and `--config` before or after the subcommand. Given more
-  than once, the last `--config` wins, and the keys of every named file stay
-  redacted.
+  than once, the last `--config` wins, only that value has to be a file, and the
+  keys of every named file stay redacted.
 - Add `MOXTRAL_HOME`. When set and not blank, it replaces `~/.moxtral` for the
   config file, results, and index. `--config` still overrides the config path
   alone. Directories that moxtral creates get mode `0700`, and an existing
@@ -92,12 +92,14 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Redact known API keys and strip terminal controls in usage errors.
 - Redact the stored API key even when another field of the configuration file is
   invalid, or when the file is not valid TOML: the value of every
-  `api_key = "..."` or `api_key = '...'` line is redacted.
+  `api_key = "..."` or `api_key = '...'` line is redacted, also with the name
+  quoted.
 - Report an unreadable `--config` file as a setup error (exit 3), not a usage
   error (exit 2). A dry run ignores it, as it ignores other config errors.
 - Use an older saved result under `--stdout` or `--output-dir` when a file of the
   newest one cannot be read, instead of calling the API again. A dry run predicts
-  the same. Without a readable result, the source is processed.
+  the same. Without a readable result, `--stdout` alone processes the source,
+  and `--output-dir` fails it with `persistence_error` and no API call.
 - Fail with exit 3 and `config_error` before the first API call when the data
   folder (`MOXTRAL_HOME` or `~/.moxtral`) is a file or a dangling symlink. The
   index could not record the result, so every rerun paid again.

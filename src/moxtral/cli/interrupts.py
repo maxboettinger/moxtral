@@ -12,9 +12,11 @@ class _Deferral:
 
     def __init__(self) -> None:
         self.pending = False
+        self.immediate = False
+        """Whether the first Ctrl-C raises at once, as inside `interruptible()`."""
 
     def __call__(self, signum: int, frame: FrameType | None) -> None:
-        if self.pending:
+        if self.pending or self.immediate:
             raise KeyboardInterrupt
         self.pending = True
 
@@ -41,3 +43,23 @@ def deferred_interrupt() -> Generator[None]:
         signal.signal(signal.SIGINT, signal.SIG_DFL if previous is None else previous)
         if deferral.pending:
             raise KeyboardInterrupt
+
+
+@contextmanager
+def interruptible() -> Generator[None]:
+    """Let the first Ctrl-C raise at once inside the active deferral.
+
+    A Ctrl-C held back before the block stays held until the deferral ends. Outside a
+    deferral this does nothing.
+    """
+    deferral = signal.getsignal(signal.SIGINT)
+    if threading.current_thread() is not threading.main_thread() or not isinstance(
+        deferral, _Deferral
+    ):
+        yield
+        return
+    deferral.immediate = True
+    try:
+        yield
+    finally:
+        deferral.immediate = False

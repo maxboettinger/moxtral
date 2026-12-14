@@ -469,3 +469,32 @@ def test_a_directory_as_config_is_a_usage_error(tmp_path: Path) -> None:
     result = CliRunner().invoke(cli, ["config", "show", "--config", str(tmp_path)])
 
     assert result.exit_code == 2
+
+
+def test_a_directory_as_the_effective_root_config_is_a_usage_error(tmp_path: Path) -> None:
+    config_path = tmp_path / "config.toml"
+    ConfigStore(config_path).set("api-key", "sk-fake")
+
+    result = CliRunner().invoke(
+        cli, ["--config", str(config_path), "--config", str(tmp_path), "config", "path"]
+    )
+
+    assert result.exit_code == 2
+    assert f"Invalid value for '--config': File {str(tmp_path)!r} is a directory." in result.stderr
+
+
+@pytest.mark.parametrize("command", [["config", "path"], ["ocr", "--dry-run"]])
+def test_a_replaced_directory_config_is_not_checked(tmp_path: Path, command: list[str]) -> None:
+    config_path = tmp_path / "config.toml"
+    ConfigStore(config_path).set("api-key", "sk-fake")
+    source = make_pdf(tmp_path)
+    given = ["--config", str(tmp_path), "--config", str(config_path)]
+    arguments = [*command[:1], *given, *command[1:]]
+    if command[0] == "ocr":
+        arguments.append(str(source))
+
+    result = CliRunner().invoke(cli, arguments)
+
+    assert result.exit_code == 0, result.stderr
+    if command[0] == "config":
+        assert result.stdout == f"{config_path}\n"

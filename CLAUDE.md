@@ -45,7 +45,7 @@ Strict layering, dependencies point inward. The request flow:
 | `cli/ocr.py`, `cli/transcribe.py`, `cli/config.py`, `cli/agent.py` | Click commands (`agent` prints the packaged guide/schema). |
 | `cli/runner.py` | Shared options (`batch_options`), `validate_options`, and batch loop: per-source errors, lazy runtime, save, index before stdout, Markdown/NDJSON stdout, `--quiet`/`--no-save`/`--dry-run`, `not_processed` records after an abort, exit codes. |
 | `cli/common.py` | Shared secret handling, error reporting, redaction. |
-| `cli/interrupts.py` | `deferred_interrupt()`: holds back Ctrl-C until a block ends; a second Ctrl-C raises at once. |
+| `cli/interrupts.py` | `deferred_interrupt()`: holds back Ctrl-C until a block ends; a second Ctrl-C raises at once. Inside `interruptible()` the first one raises at once too. |
 | `schema.py` | JSON Schema for the `--json` NDJSON records (`moxtral agent --schema`). |
 | `models.py` | SDK-independent request/result types + `*_request_factory` validation. |
 | `services/` | `OcrService` / `TranscriptionService` behind `*Gateway` protocols. |
@@ -91,9 +91,10 @@ control-character injection is impossible. `cli/interrupts.deferred_interrupt()`
 holds back the first Ctrl-C from the moment a paid result arrives until it is
 saved, indexed, and reported, while a source's outcome and its stdout payloads
 are committed (`_BatchRun._commit`), and while `_finish()` writes; a second
-Ctrl-C raises at once. If it hits while a record is written to stdout,
-`_BatchRun` stops writing records, because a further record after a cut-off line
-would not parse.
+Ctrl-C raises at once. A Ctrl-C during the stdout write itself
+(`_BatchRun._write_stdout`, inside `interruptible()`) raises at once, so a
+stalled reader cannot block the user, and `_BatchRun` writes no further record,
+because a record after a cut-off line would not parse.
 
 **Stable machine contract.** The NDJSON record shapes (record builders in
 `formatters.py` + `schema.py`), the error codes (`errors.error_code`), and the
@@ -118,7 +119,8 @@ error (exit 2, no NDJSON). The factory returns a builder that adds each source.
 source, never stops later sources), a duplicate check (`dedupe.DedupeIndex`)
 that runs before API-key and runtime setup so an all-duplicate batch needs no
 key, a copy of the saved files into `--output-dir` on a duplicate skip
-(`ResultStore.copy`, only from a match whose selected files are readable),
+(`ResultStore.copy`, only from a match whose selected files are readable; if
+no match has readable files, the source fails with `persistence_error`),
 lazy setup for the rest (a data folder that is a file or a dangling symlink is a
 setup failure, unless `--no-save`; then the API key and the runtime),
 `ResultStore.prepare` once before the first paid call (not with `--no-save`),
@@ -131,7 +133,7 @@ prints the path and exits 0). After a
 setup failure or Ctrl-C, `_finish()` writes one `not_processed` record per
 source without an outcome, then the summary, so the summary exists after an
 abort. It is missing only after a closed pipe, a failed write, or a stdout write
-cut off by a second Ctrl-C. New request options are added to the `*_request_factory`
+cut off by Ctrl-C. New request options are added to the `*_request_factory`
 validators in `models.py` and echoed into `*_request_metadata()` so they land in
 the saved JSON envelope, the NDJSON records, and `--dry-run` output.
 

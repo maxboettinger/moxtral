@@ -43,7 +43,8 @@ terminal controls from every Click usage error, and maps Ctrl-C to exit 130
 `--debug` work before or after the subcommand. Each option replaces the object on
 the context and its parents; the last `--config` wins and `--debug` stays on.
 `--config` does not check readability, so `ConfigStore` reports an unreadable
-file as a setup error (exit 3); a directory stays a usage error (exit 2).
+file as a setup error (exit 3); a directory as the last value of a `--config`
+list stays a usage error (exit 2), and an earlier, replaced value is not checked.
 The default config path follows `MOXTRAL_HOME`.
 
 `ocr.py` and `transcribe.py` are near-mirrors. Each declares its
@@ -85,7 +86,8 @@ recency (`--dedupe-window`), and artifact coverage skips the source: a
 that directory (a failed copy fails the source with `persistence_error`), and the
 record's `saved` object names the copies. The `accept` predicate of the lookup
 reads those files (`read_saved()`), so a match whose files cannot be read gives
-way to an older one, in a dry run too. Unless `--no-save`, the `_Runtime` setup
+way to an older one, in a dry run too. If none is readable, the source fails with
+`persistence_error` and no API call; a file that no longer exists is no match. Unless `--no-save`, the `_Runtime` setup
 first checks that the data folder is a directory or can be created
 (`config.check_data_directory()`); a file or a dangling symlink there is a setup
 failure, because the index could not record a paid result. The source is never sent to the API. The `_Runtime` (secrets, service) is still created lazily, on
@@ -104,10 +106,13 @@ the sources after the first `len(_outcomes)` ones are the unfinished ones. The
 same deferral covers a paid result from `service.run` until it is saved,
 indexed, and reported (`_keep_result()`), and all of `_finish()`. A Ctrl-C in
 such a block raises `KeyboardInterrupt` at its end; a second one raises at once.
+`_write_stdout()` sets `_stdout_cut` and writes inside `interrupts.interruptible()`,
+where the first Ctrl-C raises at once too, so a stalled reader cannot block the
+user. A Ctrl-C held back before the write still waits for the end of the block.
 A Ctrl-C during the API call still stops the run at once. The batch exits with
 `SystemExit(EXIT_SETUP)` (3) after a setup failure, and Ctrl-C ends in exit 130.
-If a second Ctrl-C hits during a write to stdout (`_stdout_cut`), `_finish()`
-writes no further record. A final `Summary: N succeeded, M failed, K skipped.` prints to
+If Ctrl-C hits during a write to stdout (`_stdout_cut`), `_finish()` writes no
+further record. A final `Summary: N succeeded, M failed, K skipped.` prints to
 stderr, plus `, J not processed` after an abort (with a matching
 `status: "summary"` record, whose `not_processed` field is always present, under
 `--json`), and any source failure raises `SystemExit(EXIT_FAILURE)` (1); skips
@@ -143,7 +148,8 @@ already-scrubbed content; `safe_terminal_text` is applied again on every stderr/
 stdout write as a second layer that also strips terminal control sequences.
 `candidate_secrets` reads the stored keys of every given config file through
 `ConfigStore.stored_api_keys()`, which returns the key even when another field
-of the file is invalid, recovers every `api_key = "..."` line from a file that
+of the file is invalid, recovers every `api_key = "..."` line, with the name bare
+or quoted, from a file that
 is not valid TOML, and returns nothing when the file cannot be read, so that a malformed config file cannot mask the real
 input error the user is trying to diagnose. Progress, saved paths, summaries, and all
 errors go to stderr; for batch commands, only `--stdout` Markdown (with multiple

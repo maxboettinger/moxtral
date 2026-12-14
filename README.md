@@ -256,7 +256,9 @@ exists — no charge, no network call:
   run's `--format`/`--stdout` needs — a Markdown-only save doesn't dedupe a
   run that also needs the JSON envelope. With `--stdout` or `--output-dir`, the
   files this run uses must also be readable; otherwise the next older match is
-  used, and without one the source is processed.
+  used. Without one, `--stdout` alone processes the source, and `--output-dir`
+  fails it with `persistence_error` and no API call; `--force` processes it
+  again.
 
 A skip prints `Skipping duplicate: SOURCE (existing result from TIMESTAMP;
 use --force to reprocess).` plus one `Existing: PATH` line per artifact on
@@ -291,10 +293,11 @@ stable error codes (`input_error`, `config_error`, `api_error`,
 `status: "not_processed"` record per source without an outcome comes first, with
 reason `setup_error` or `interrupted`. A source whose API call Ctrl-C ended may
 have been billed. Ctrl-C after the result arrived waits until the result is
-saved, indexed, and reported, so a rerun skips it; Ctrl-C during the final
-records waits until they are written; a second Ctrl-C stops at once. The summary
-is missing after a closed pipe, a failed write to stdout, or a second Ctrl-C
-during a write to stdout. Every record has `schema_version` 2; the saved envelope keeps
+saved, indexed, and reported, so a rerun skips it; Ctrl-C before or between the
+final records waits until they are written; Ctrl-C while a record is written to
+stdout ends the stream there; a second Ctrl-C stops at once. The summary is
+missing after a closed pipe, a failed write to stdout, or Ctrl-C during a write
+to stdout. Every record has `schema_version` 2; the saved envelope keeps
 `schema_version` 1. Output is ASCII-encoded, so it is immune to
 terminal-control injection and always parses. Stderr lines are for humans and
 are not a stable format; scripts and agents should parse stdout only:

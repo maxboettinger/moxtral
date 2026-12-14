@@ -960,20 +960,25 @@ def test_interrupt_after_a_record_does_not_repeat_the_same_path(
     ]
 
 
-def test_interrupt_while_writing_stdout_ends_the_stream(
+def test_ctrl_c_while_writing_stdout_ends_the_stream_at_once(
     harness: Harness, make_source: SourceFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     first, later = make_source("first"), make_source("later")
     write = ConsoleBundle.write_stdout
+    pressed = False
 
     def cut_off(bundle: ConsoleBundle, payload: str) -> None:
+        nonlocal pressed
         write(bundle, payload[:10])
-        raise KeyboardInterrupt
+        if not pressed:
+            pressed = True
+            signal.raise_signal(signal.SIGINT)
+        write(bundle, payload[10:])
 
     monkeypatch.setattr(ConsoleBundle, "write_stdout", cut_off)
     result = harness.invoke(str(first), str(later), "--json")
 
-    assert result.exit_code != 0
+    assert result.exit_code == 130
     assert len(result.stdout) == 10
     assert "Summary: 1 succeeded, 0 failed, 0 skipped, 1 not processed.\n" in result.stderr
     assert len(harness.gateway.requests) == 1
@@ -1047,29 +1052,39 @@ def test_unreadable_newest_file_falls_back_to_an_older_result_for_output_dir(
 
 
 @pytest.mark.parametrize("flags", [(), ("--dry-run",)], ids=["run", "dry-run"])
-def test_output_dir_without_a_readable_result_processes_the_source(
+def test_output_dir_without_a_readable_result_fails_the_source(
     harness: Harness,
     make_source: SourceFactory,
     saved_dir: Path,
     tmp_path: Path,
     flags: tuple[str, ...],
 ) -> None:
-    source = make_source("sample")
+    source, later = make_source("sample"), make_source("later")
     harness.invoke(str(source))
     (saved,) = saved_dir.glob("*.md")
     _replace_with_directory(saved)
     output_dir = tmp_path / "custom-output"
 
-    result = harness.invoke(str(source), "--output-dir", str(output_dir), "--json", *flags)
+    result = harness.invoke(
+        str(source), str(later), "--output-dir", str(output_dir), "--json", *flags
+    )
 
-    assert result.exit_code == 0, result.stderr
+    assert result.exit_code == 1, result.stderr
     records = parse_ndjson(result.stdout)
+    _assert_records_match_schema(records)
     assert [record["status"] for record in records] == [
+        "error",
         "dry_run" if flags else "ok",
         "summary",
     ]
-    assert "duplicate" not in records[0]
+    error = cast("dict[str, JSONValue]", records[0]["error"])
+    assert error["code"] == "persistence_error"
+    assert "--force" in cast(str, error["message"])
+    assert records[-1] == _summary(succeeded=1, failed=1)
     assert len(harness.gateway.requests) == (1 if flags else 2)
+    assert [request.source.path for request in harness.gateway.requests[1:]] == (
+        [] if flags else [later]
+    )
 
 
 def _file_instead_of_folder(path: Path) -> None:

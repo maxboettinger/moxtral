@@ -305,6 +305,8 @@ def test_set_keeps_the_mode_of_an_existing_moxtral_home(
         ('api_key = "sk-basic-secret"', "sk-basic-secret"),
         ("  api_key='sk-literal-secret'", "sk-literal-secret"),
         ('api_key = "sk-\\u0041-escaped"', "sk-A-escaped"),
+        ('"api_key" = "sk-quoted-name"', "sk-quoted-name"),
+        ("'api_key' = 'sk-literal-name'", "sk-literal-name"),
     ],
 )
 def test_stored_api_keys_recovers_the_key_from_a_file_that_is_not_toml(
